@@ -153,7 +153,11 @@ static void handleSave() {
 }
 
 void webBegin() {
+  // WiFi power saving makes the board slow to answer (or time out on)
+  // incoming connections; it runs from USB, so keep the radio awake.
+  WiFi.setSleep(false);
   if (MDNS.begin(WEB_HOSTNAME)) MDNS.addService("http", "tcp", 80);
+  else Serial.println("[web] mDNS failed to start");
   server.on("/", HTTP_GET, []() { handleRoot(); });
   server.on("/save", HTTP_POST, handleSave);
   server.on("/restart", HTTP_POST, []() {
