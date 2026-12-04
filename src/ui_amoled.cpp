@@ -11,7 +11,6 @@
 #include "net.h"
 #include "openwifi.h"
 #include "power.h"
-#include "sound.h"
 #include "settings.h"
 #include <TFT_eSPI.h>
 #include <WiFi.h>
@@ -224,14 +223,14 @@ static void readBattery() {
   battUsb = powerOnUsb();
 }
 
-// Battery icon + percentage and a speaker icon, centred at (cx, y)
+// Battery icon + percentage, centred at (cx, y)
 static void drawBatteryLine(int cx, int y) {
   char pct[8];
   if (battPct >= 0) snprintf(pct, sizeof(pct), "%d%%", battPct);
   else strcpy(pct, "USB");
   uint16_t col = battPct < 0 ? C_DIM : battCharging ? 0x07FF : battPct > 50 ? 0x07E0 : battPct > 20 ? 0xFFE0 : 0xF800;
   int tw = cv.textWidth(pct, 2);
-  int total = 26 + 6 + tw + 14 + 16;  // battery, gap, text, gap, speaker
+  int total = 26 + 6 + tw;  // battery, gap, text
   int x = cx - total / 2;
   // battery body + tip
   cv.drawRect(x, y, 24, 13, col);
@@ -244,12 +243,6 @@ static void drawBatteryLine(int cx, int y) {
   cv.setTextDatum(TL_DATUM);
   cv.setTextColor(col);
   cv.drawString(pct, x + 32, y - 1, 2);
-  // speaker: box + cone, crossed out when sound is off
-  int sx = x + 32 + tw + 14;
-  uint16_t sc = soundEnabled() ? TFT_WHITE : C_DIM;
-  cv.fillRect(sx, y + 4, 4, 5, sc);
-  cv.fillTriangle(sx + 4, y + 6, sx + 10, y, sx + 10, y + 12, sc);
-  if (!soundEnabled()) cv.drawLine(sx - 1, y + 13, sx + 13, y - 1, 0xF800);
 }
 
 static void statusLine(char* buf, size_t len, uint16_t& col) {
@@ -430,10 +423,9 @@ static void drawList() {
 }
 
 // ---------------------------------------------------------------------------
-// Touch: a tap switches between radar and routes; holding for a second (or
-// the PWR button) turns the ping sounds on/off. The screen sleeps after
-// KEYCHAIN_SCREEN_OFF_SEC without a touch; the radar keeps running (and
-// pinging) and the next touch only wakes it.
+// Touch: a tap switches between radar and routes. The screen sleeps after
+// KEYCHAIN_SCREEN_OFF_SEC without a touch; the radar keeps running, and the
+// next touch (or the PWR button) only wakes it.
 // ---------------------------------------------------------------------------
 enum View { V_RADAR, V_LIST };
 static View view = V_RADAR;
@@ -441,8 +433,6 @@ static uint32_t listSince = 0;
 static bool touchDown = false;
 static uint32_t lastActivity = 0;
 static bool screenOn = true;
-static uint32_t toastUntil = 0;
-static char toast[24] = "";
 
 bool uiIsTouched() {
   int x, y;
@@ -457,71 +447,27 @@ static void wake() {
   screenOn = true;
 }
 
-static void toggleSound() {
-  soundSetEnabled(!soundEnabled());
-  strlcpy(toast, soundEnabled() ? "Sound on" : "Sound off", sizeof(toast));
-  toastUntil = millis() + 1500;
-  if (soundEnabled()) soundPing(4);  // let them hear it
-}
-
 static void handleTouch() {
-  static uint32_t lastPoll = 0, upAt = 0, downAt = 0;
-  static bool wakeTouch = false, held = false;
+  static uint32_t lastPoll = 0, upAt = 0;
+  static bool wakeTouch = false;
   if (millis() - lastPoll < 20) return;
   lastPoll = millis();
   int x, y;
   bool now = amoledTouch(x, y);
   if (now && !touchDown && millis() - upAt > 200) {
     touchDown = true;
-    downAt = millis();
-    held = false;
     wakeTouch = !screenOn;  // a touch on a dark screen only wakes it
     wake();
   } else if (now && touchDown) {
     lastActivity = millis();
-    if (!held && !wakeTouch && millis() - downAt > 1000) {
-      held = true;
-      toggleSound();
-    }
   } else if (!now && touchDown) {
     touchDown = false;
     upAt = millis();
-    if (!wakeTouch && !held) {  // a tap
+    if (!wakeTouch) {  // a tap
       view = view == V_RADAR ? V_LIST : V_RADAR;
       listSince = millis();
     }
   }
-}
-
-// Ping sounds: when the sweep passes a coloured plane, play its note. Runs
-// whether or not the screen is on.
-static void pingSounds() {
-  static float lastSweep = -1;
-  float sweep = sweepDeg();
-  if (lastSweep < 0) { lastSweep = sweep; return; }
-  float moved = fmodf(sweep - lastSweep + 360.0f, 360.0f);
-  if (moved <= 0 || moved > 90) { lastSweep = sweep; return; }  // first frame / long stall
-  for (int i = 0; i < list.count; i++) {
-    int s = slotOf(list.ac[i].hex);
-    if (s < 0) continue;
-    float lat, lon;
-    int x, y;
-    currentPos(list.ac[i], lat, lon);
-    if (!toScreen(lat, lon, x, y)) continue;
-    float since = sincePass(x, y, sweep);
-    if (since < moved) soundPing(s);  // the sweep crossed it since last time
-  }
-  lastSweep = sweep;
-}
-
-static void drawToast() {
-  if ((int32_t)(millis() - toastUntil) >= 0) return;
-  int w = cv.textWidth(toast, 4) + 40;
-  cv.fillRoundRect(W / 2 - w / 2, H / 2 - 26, w, 52, 12, 0x2104);
-  cv.drawRoundRect(W / 2 - w / 2, H / 2 - 26, w, 52, 12, C_DIM);
-  cv.setTextDatum(MC_DATUM);
-  cv.setTextColor(TFT_WHITE);
-  cv.drawString(toast, W / 2, H / 2 + 1, 4);
 }
 
 // ---------------------------------------------------------------------------
@@ -529,7 +475,8 @@ void uiBegin() {
   amoledBegin();  // also starts I2C
   amoledBrightness(KEYCHAIN_BRIGHTNESS);
   powerBegin();
-  soundBegin();
+  pinMode(46, OUTPUT);  // speaker amplifier: keep it off (no sound on the keychain)
+  digitalWrite(46, LOW);
   lastActivity = millis();
   cv.setColorDepth(16);
   cvOk = cv.createSprite(W, H) != nullptr;  // PSRAM
@@ -556,16 +503,12 @@ void uiMapReady(bool ok) { mapReady = ok; }
 void uiLoop() {
   handleTouch();
   static uint32_t lastButton = 0;
-  if (millis() - lastButton > 100) {  // PWR button: sound on/off (and wake)
+  if (millis() - lastButton > 100) {  // PWR button: wake the screen
     lastButton = millis();
-    if (powerButtonPressed()) {
-      wake();
-      toggleSound();
-    }
+    if (powerButtonPressed()) wake();
   }
   CoreUpdate cu = coreUpdate();
   if (cu.fresh) updateSlots();
-  pingSounds();
   readBattery();
   if (view == V_LIST && millis() - listSince > KEYCHAIN_LIST_SEC * 1000UL) view = V_RADAR;
 
@@ -586,7 +529,6 @@ void uiLoop() {
   lastFrame = millis();
   if (view == V_RADAR) drawRadar();
   else drawList();
-  drawToast();
   present();
 }
 #endif  // BOARD_AMOLED18
