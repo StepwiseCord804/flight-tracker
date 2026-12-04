@@ -82,7 +82,8 @@ class Request {
     }
     if (code > 0) {
       bool chunked = http.header("Transfer-Encoding").indexOf("chunked") >= 0;
-      body = new BodyStream(http.getStream(), chunked, STREAM_TIMEOUT_MS);
+      WiFiClient& c = http.getStream();
+      body = new BodyStream(c, chunked, STREAM_TIMEOUT_MS, &c);  // block reads
     }
     return code;
   }

@@ -1,45 +1,73 @@
 #pragma once
 #include <Arduino.h>
+#include <Client.h>
 
 // Wraps the raw connection of an HTTP/1.1 response and yields only the body,
 // decoding "Transfer-Encoding: chunked" if the server uses it. (Some servers,
 // e.g. adsb.lol, refuse HTTP/1.0 with "426 Upgrade Required", so we can't
 // avoid chunking by downgrading.)
+//
+// Reads the connection in blocks (when given the Client): going through TLS
+// one byte at a time made a 300 KB answer take ~9 s.
 class BodyStream : public Stream {
  public:
-  BodyStream(Stream& raw, bool chunked, uint32_t timeoutMs = 8000)
-      : raw_(raw), chunked_(chunked), timeoutMs_(timeoutMs) {
+  BodyStream(Stream& raw, bool chunked, uint32_t timeoutMs = 8000, Client* bulk = nullptr)
+      : raw_(raw), bulk_(bulk), chunked_(chunked), timeoutMs_(timeoutMs) {
     setTimeout(timeoutMs);
   }
 
   int available() override {
-    if (!chunked_) return raw_.available();
+    if (!chunked_) return rawAvailable();
     if (!ensureChunk()) return 0;
-    int a = raw_.available();
+    int a = rawAvailable();
     return a < (int)remaining_ ? a : (int)remaining_;
   }
 
   int read() override {
-    if (!chunked_) return raw_.read();
+    if (!chunked_) return rawRead();
     if (!ensureChunk()) return -1;
-    int c = raw_.read();
+    int c = rawRead();
     if (c >= 0) remaining_--;
     return c;
   }
 
   int peek() override {
-    if (!chunked_) return raw_.peek();
+    if (!chunked_) return rawPeek();
     if (!ensureChunk()) return -1;
-    return raw_.peek();
+    return rawPeek();
   }
 
   size_t write(uint8_t) override { return 0; }
 
  private:
+  // ---- buffered access to the connection
+  bool fill() {
+    bufPos_ = bufLen_ = 0;
+    if (bulk_) {
+      int a = raw_.available();
+      if (a <= 0) return false;
+      int n = bulk_->read(buf_, a < (int)sizeof(buf_) ? a : (int)sizeof(buf_));
+      if (n > 0) bufLen_ = n;
+    } else {
+      int c = raw_.read();
+      if (c >= 0) { buf_[0] = (uint8_t)c; bufLen_ = 1; }
+    }
+    return bufLen_ > 0;
+  }
+  int rawRead() {
+    if (bufPos_ >= bufLen_ && !fill()) return -1;
+    return buf_[bufPos_++];
+  }
+  int rawPeek() {
+    if (bufPos_ >= bufLen_ && !fill()) return -1;
+    return buf_[bufPos_];
+  }
+  int rawAvailable() { return (int)(bufLen_ - bufPos_) + raw_.available(); }
+
   int rawReadWait() {
     uint32_t t0 = millis();
     while (millis() - t0 < timeoutMs_) {
-      int c = raw_.read();
+      int c = rawRead();
       if (c >= 0) return c;
       delay(1);
     }
@@ -76,9 +104,12 @@ class BodyStream : public Stream {
   }
 
   Stream& raw_;
+  Client* bulk_;
   bool chunked_;
   uint32_t timeoutMs_;
   uint32_t remaining_ = 0;
   bool first_ = true;
   bool done_ = false;
+  uint8_t buf_[512];
+  size_t bufPos_ = 0, bufLen_ = 0;
 };

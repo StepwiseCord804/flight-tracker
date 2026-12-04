@@ -63,3 +63,9 @@ class Stream : public Print {
  protected:
   uint32_t timeout_ = 1000;
 };
+
+class Client : public Stream {
+ public:
+  virtual int read(uint8_t* buf, size_t size) = 0;
+  using Stream::read;
+};

@@ -4,6 +4,17 @@
 
 static const uint32_t READ_TIMEOUT_MS = 8000;
 
+// A big answer (hundreds of aircraft) keeps data flowing for seconds; without
+// a pause now and then the network task never lets the idle task run and the
+// task watchdog restarts the ESP32. Sleep 1 ms every 30 ms of work.
+static void breathe() {
+  static uint32_t last = 0;
+  if (millis() - last >= 30) {
+    delay(1);
+    last = millis();
+  }
+}
+
 static int readWait(Stream& s) {
   uint32_t t0 = millis();
   while (millis() - t0 < READ_TIMEOUT_MS) {
@@ -30,6 +41,7 @@ static bool seekAircraftArray(Stream& s) {
   char win[16] = {0};
   const size_t W = sizeof(win) - 1;
   for (uint32_t n = 0; n < 200000; n++) {
+    breathe();
     int c = readWait(s);
     if (c < 0) return false;
     if (isspace(c)) continue;
@@ -166,6 +178,7 @@ const char* parseAircraftStream(Stream& s, AircraftList& out, float homeLat, flo
   JsonDocument doc;
   uint32_t nowMs = millis();
   for (;;) {
+    breathe();
     int c = peekWait(s);
     if (c < 0) return "Read timeout";
     if (c == ']') break;

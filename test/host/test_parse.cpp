@@ -30,6 +30,28 @@ class StringStream : public Stream {
   unsigned calls_ = 0;
 };
 
+// Like a WiFiClient: block reads, and sometimes nothing has arrived yet.
+class StringClient : public Client {
+ public:
+  StringClient(std::string s) : s_(std::move(s)) {}
+  int available() override { return gap() ? 0 : (int)(s_.size() - pos_); }
+  int read() override {
+    if (pos_ >= s_.size() || gap()) return -1;
+    return (unsigned char)s_[pos_++];
+  }
+  int read(uint8_t* buf, size_t n) override {
+    size_t k = 0;
+    while (k < n && pos_ < s_.size()) buf[k++] = s_[pos_++];
+    return (int)k;
+  }
+  int peek() override { return pos_ < s_.size() ? (unsigned char)s_[pos_] : -1; }
+ private:
+  bool gap() { return ++calls_ % 13 == 0; }
+  std::string s_;
+  size_t pos_ = 0;
+  unsigned calls_ = 0;
+};
+
 static std::string slurp(const char* path) {
   std::ifstream f(path);
   std::stringstream ss;
@@ -221,6 +243,40 @@ int main(int argc, char** argv) {
     printf("  beacondb: %.4f %.4f +-%d m\n", la, lo, acc);
     StringStream w2(slurp("data/beacondb_notfound.json"), false);
     CHECK(parseWifiLocJson(w2, la, lo, acc) == 0);
+  }
+
+  printf("big answer (600 aircraft), chunked, read in blocks\n");
+  {
+    std::string body = "{\"ac\":[";
+    for (int i = 0; i < 600; i++) {
+      char buf[200];
+      int k = (i * 37) % 600;
+      snprintf(buf, sizeof(buf), "%s{\"hex\":\"%06x\",\"flight\":\"TST%d \",\"alt_baro\":%d,\"gs\":400,\"track\":90,\"lat\":%.4f,\"lon\":0,\"type\":\"adsb_icao\",\"nav_modes\":[\"autopilot\"]}",
+               i ? "," : "", k, k, 1000 + k * 50, 0.004 * (k + 1));
+      body += buf;
+    }
+    body += "],\"msg\":\"No error\"}";
+    std::string enc;
+    srand(7);
+    for (size_t i = 0; i < body.size();) {
+      size_t n = 1 + rand() % 2000;
+      if (i + n > body.size()) n = body.size() - i;
+      char hdr[16];
+      snprintf(hdr, sizeof(hdr), "%zx\r\n", n);
+      enc += hdr + body.substr(i, n) + "\r\n";
+      i += n;
+    }
+    enc += "0\r\n\r\n";
+    StringClient c(enc);
+    BodyStream bs(c, true, 2000, &c);
+    uint32_t t0 = millis();
+    e = parseAircraftStream(bs, list, 0, 0, 250, seen);
+    printf("  %u bytes: %s, %u seen, %u kept, %u ms\n", (unsigned)body.size(), e ? e : "ok", seen, list.count,
+           millis() - t0);
+    CHECK(e == nullptr && seen == 600 && list.count == MAX_AIRCRAFT);
+    bool nearest = true;
+    for (int i = 0; i < list.count; i++) nearest &= strtol(list.ac[i].hex, nullptr, 16) < MAX_AIRCRAFT;
+    CHECK(nearest);
   }
 
   // Optional: real captured responses passed on the command line.
