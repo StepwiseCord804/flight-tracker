@@ -17,9 +17,13 @@ def merge_bin(source, target, env):
         images += [offset, env.subst(image)]
     images += [env.subst("$ESP32_APP_OFFSET"), str(target[0])]
 
-    cmd = ['"$PYTHONEXE"', '"$OBJCOPY"', "--chip", "esp32", "merge_bin",
-           "-o", '"%s"' % out, "--flash_mode", "dio", "--flash_freq", "40m",
-           "--flash_size", "4MB"] + ['"%s"' % i for i in images]
+    board = env.BoardConfig()
+    chip = board.get("build.mcu", "esp32")
+    flash = env.GetProjectOption("board_upload.flash_size", board.get("upload.flash_size", "4MB"))
+    # "keep": leave the bootloader header as PlatformIO built it
+    cmd = ['"$PYTHONEXE"', '"$OBJCOPY"', "--chip", chip, "merge_bin",
+           "-o", '"%s"' % out, "--flash_mode", "keep", "--flash_freq", "keep",
+           "--flash_size", flash] + ['"%s"' % i for i in images]
     env.Execute(" ".join(cmd))
     print("Merged image for browser flashing: %s" % out)
 

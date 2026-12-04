@@ -15,12 +15,19 @@ static AircraftList work;       // parse buffer, only touched by the net task
 static NetStatus status;
 static volatile bool fetchNow = false;
 
+#ifdef BOARD_AMOLED18
+static const int CACHE_N = 16;  // the keychain lists routes for 8 planes at once
+#else
 static const int CACHE_N = 8;
+#endif
 static RouteInfo routeCache[CACHE_N];
 static AirframeInfo frameCache[CACHE_N];
 static int routeNext = 0, frameNext = 0;
-static char pendingRoute[9] = "";
-static float pendingLat = NAN, pendingLon = NAN, pendingTrk = NAN;  // where that plane is
+// Route lookups waiting their turn (oldest first), with where each plane is.
+struct RouteReq { char cs[9]; float lat, lon, trk; };
+static RouteReq routeQueue[8];
+static int routeQueueN = 0;
+static volatile bool fetchPaused = false;
 static char pendingFrame[7] = "";
 
 static const char* USER_AGENT = "CYD-FlightTracker/1.0 (ESP32)";
@@ -289,7 +296,12 @@ static void lookupRoute(const char* cs, float lat, float lon, float trk) {
   Lock l;
   routeCache[routeNext] = r;
   routeNext = (routeNext + 1) % CACHE_N;
-  if (!strcmp(pendingRoute, cs)) pendingRoute[0] = 0;
+  for (int i = 0; i < routeQueueN; i++)
+    if (!strcmp(routeQueue[i].cs, cs)) {
+      memmove(&routeQueue[i], &routeQueue[i + 1], sizeof(RouteReq) * (routeQueueN - i - 1));
+      routeQueueN--;
+      break;
+    }
 }
 
 static void lookupAirframe(const char* hex) {
@@ -328,10 +340,17 @@ bool netGetRoute(const char* cs, RouteInfo& out, float lat, float lon, float tra
     out = r;
     return true;
   }
-  strlcpy(pendingRoute, cs, sizeof(pendingRoute));
-  pendingLat = lat;
-  pendingLon = lon;
-  pendingTrk = trackDeg;
+  for (int i = 0; i < routeQueueN; i++)
+    if (!strcmp(routeQueue[i].cs, cs)) return false;  // already waiting
+  if (routeQueueN == (int)(sizeof(routeQueue) / sizeof(routeQueue[0]))) {  // full: drop oldest
+    memmove(&routeQueue[0], &routeQueue[1], sizeof(RouteReq) * (routeQueueN - 1));
+    routeQueueN--;
+  }
+  RouteReq& r = routeQueue[routeQueueN++];
+  strlcpy(r.cs, cs, sizeof(r.cs));
+  r.lat = lat;
+  r.lon = lon;
+  r.trk = trackDeg;
   return false;
 }
 
@@ -354,11 +373,17 @@ static void netTask(void*) {
   for (;;) {
     if (WiFi.status() != WL_CONNECTED) {
       setError("WiFi disconnected");
+#ifndef BOARD_AMOLED18  // the keychain's open-WiFi finder does its own connecting
       if (millis() - lastReconnect > 15000) {
         lastReconnect = millis();
         WiFi.reconnect();
       }
+#endif
       vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+    if (fetchPaused) {  // e.g. the keychain doesn't know where it is yet
+      vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
 
@@ -369,14 +394,16 @@ static void netTask(void*) {
       doFetch();
     }
 
-    char cs[9], hex[7];
-    float pLat, pLon, pTrk;
+    char cs[9] = "", hex[7];
+    float pLat = NAN, pLon = NAN, pTrk = NAN;
     {
       Lock l;
-      strlcpy(cs, pendingRoute, sizeof(cs));
-      pLat = pendingLat;
-      pLon = pendingLon;
-      pTrk = pendingTrk;
+      if (routeQueueN) {
+        strlcpy(cs, routeQueue[0].cs, sizeof(cs));
+        pLat = routeQueue[0].lat;
+        pLon = routeQueue[0].lon;
+        pTrk = routeQueue[0].trk;
+      }
       strlcpy(hex, pendingFrame, sizeof(hex));
     }
     if (cs[0]) lookupRoute(cs, pLat, pLon, pTrk);
@@ -479,3 +506,4 @@ NetStatus netGetStatus() {
 }
 
 void netFetchNow() { fetchNow = true; }
+void netSetPaused(bool paused) { fetchPaused = paused; }

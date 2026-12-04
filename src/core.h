@@ -62,6 +62,7 @@ struct Trail {
 };
 extern Trail trails[MAX_AIRCRAFT];
 extern int8_t trailOf[MAX_AIRCRAFT];  // slot for list.ac[i], or -1
+void clearTrails();  // e.g. after home moved (trails are stored relative to it)
 
 // ---- alerts
 // In order of priority (a higher one replaces a lower one on screen)

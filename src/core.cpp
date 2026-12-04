@@ -537,3 +537,8 @@ CoreUpdate coreUpdate() {
   u.followStopped = updateFollowCenter();
   return u;
 }
+
+void clearTrails() {
+  for (auto& t : trails) t.n = 0;
+  for (auto& o : trailOf) o = -1;
+}

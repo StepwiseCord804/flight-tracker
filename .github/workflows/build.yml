@@ -20,7 +20,7 @@ jobs:
           key: pio-${{ hashFiles('platformio.ini') }}
       - run: pip install platformio
       - name: Build firmware
-        run: pio run -e cyd -e cyd2usb
+        run: pio run -e cyd -e cyd2usb -e keychain
       - name: Parser tests (host)
         run: test/host/run.sh
       - uses: actions/upload-artifact@v4

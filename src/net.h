@@ -73,6 +73,8 @@ bool netGetAircraft(AircraftList& out);
 NetStatus netGetStatus();
 // Ask the network task to fetch right away.
 void netFetchNow();
+// Hold off fetching aircraft (e.g. until the location is known).
+void netSetPaused(bool paused);
 
 // Route / airframe lookups (api.adsbdb.com). Call repeatedly; they queue a
 // lookup the first time and return the cached result once done.

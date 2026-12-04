@@ -1,0 +1,12 @@
+#pragma once
+// Keychain build: finds open (password-less) WiFi networks nearby, checks
+// that they really reach the internet (skipping ones with a login page),
+// stays on one while it works, and works out where the tracker is. It only
+// makes outgoing connections; nothing listens for incoming ones.
+#include <Arduino.h>
+
+void openWifiBegin();
+// Short status for the screen, e.g. "WiFi: CoffeeShop" or "Looking for open WiFi".
+void openWifiStatus(char* buf, size_t len);
+// Returns true (once) when a new position has been found.
+bool openWifiTakeLocation(float& lat, float& lon);

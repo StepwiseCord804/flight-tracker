@@ -48,6 +48,11 @@
 // (metres), otherwise fall back to the internet-address lookup.
 #define WIFI_LOC_MAX_M       2000
 
+// Keychain build (Waveshare AMOLED 1.8): nothing is configurable on the device
+#define KEYCHAIN_RADIUS_NM   40     // planes within this distance
+#define KEYCHAIN_BRIGHTNESS  200    // 0-255
+#define KEYCHAIN_LIST_SEC    30     // the route list goes back to the radar after this
+
 // Follow a plane: hold a finger on it this long
 #define FOLLOW_HOLD_MS       700
 

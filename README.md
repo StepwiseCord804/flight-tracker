@@ -71,6 +71,44 @@ Any **ESP32-2432S028R** "CYD". Two variants exist, with separate firmware:
 
 If the colours look inverted (the black background shows as white), flash the other one.
 
+## Keychain version (Waveshare ESP32-S3-Touch-AMOLED-1.8)
+
+A separate build for Waveshare's tiny 1.8" AMOLED touch board, made to be
+carried around:
+
+- **Radar only.** The 8 nearest planes each get their own colour (with a trail
+  and callsign in that colour); others are small grey dots. It zooms itself.
+- **Tap the screen** for a list of those planes' routes, each with its colour
+  dot: callsign, `LHR > DOH`, cities, type and altitude. Tap again (or wait 30 s)
+  for the radar.
+- **Nothing to set up.** It looks for **open WiFi networks** by itself, tries
+  the strongest first, checks the network really reaches the internet (skipping
+  ones with a login page), and moves on if it stops working. Where it is comes
+  from the nearby WiFi networks, re-checked every few minutes, so the radar
+  follows you.
+- **Locked down:** no settings page, no setup hotspot, no web server, nothing
+  advertised on the network – the board only makes outgoing connections to
+  fetch flight data. Nothing is saved to the board.
+
+Things to know:
+
+- Most public WiFi (cafés, trains, airports) needs you to accept a login page
+  first; the keychain can't, so it skips those. Truly open networks are less
+  common than they used to be.
+- Only use networks you're allowed to use: connecting to someone's private
+  network that happens to be open can be illegal in some places.
+- Both board revisions work (V1: SH8601 screen / FT3168 touch, V2: CO5300 /
+  CST816); the board works out which one it is.
+
+**Flashing:** use [`firmware/keychain.bin`](firmware/keychain.bin) at **`0x0`**
+with the same web flasher as below (Chrome/Edge). If the flasher can't connect,
+hold the **BOOT** button while plugging the USB cable in, then try again.
+Later updates: [`firmware/keychain-update.bin`](firmware/keychain-update.bin)
+at `0x10000`. From the command line: `pio run -e keychain -t upload`.
+
+Fixed settings (radius 40 nm, brightness, how long the list stays up) are in
+`src/config.h` under "Keychain build".
+
 ## Flashing
 
 You don't need VS Code or any IDE. Pick one option.

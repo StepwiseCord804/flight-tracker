@@ -1,0 +1,418 @@
+// Keychain screen for the Waveshare ESP32-S3-Touch-AMOLED-1.8 (368 x 448).
+// Two views: a radar where the nearest planes each get their own colour, and
+// (tap anywhere) a list of those planes' routes in the same colours.
+// Everything is drawn into a full-screen frame in PSRAM, then sent to the
+// AMOLED in one go, so nothing flickers.
+#ifdef BOARD_AMOLED18
+#include "ui.h"
+#include "amoled.h"
+#include "core.h"
+#include "map.h"
+#include "net.h"
+#include "openwifi.h"
+#include "settings.h"
+#include <TFT_eSPI.h>
+#include <WiFi.h>
+
+static const int W = AMOLED_W, H = AMOLED_H;
+static const int RCX = W / 2, RCY = 226, RR = 174;  // radar circle
+static const int TOP_H = 44;                        // status line above the radar
+
+static const uint16_t C_BG = TFT_BLACK;
+static const uint16_t C_RING = 0x0200;
+static const uint16_t C_RING_TXT = 0x03E0;
+static const uint16_t C_DIM = 0x7BEF;
+static const uint16_t C_COAST = 0x2A6F;
+static const uint16_t C_RUNWAY = 0x7BCF;
+static const uint16_t C_AIRPORT = 0x8C71;
+
+// TFT_eSPI is only used to draw into memory; the AMOLED gets the pixels.
+static TFT_eSPI noDisplay;
+static TFT_eSprite cv(&noDisplay);
+static bool cvOk = false;
+
+static void present() {
+  if (cvOk) amoledPush((const uint16_t*)cv.getPointer(), 0, 0, W, H);
+}
+
+// ---------------------------------------------------------------------------
+// Colour per plane: the nearest COLOURS airborne planes each keep a colour for
+// as long as they stay among the nearest, so colours don't shuffle around.
+// ---------------------------------------------------------------------------
+static const int COLOURS = 8;
+static const uint16_t PALETTE[COLOURS] = {
+    0xF800,  // red
+    0xFD20,  // orange
+    0xFFE0,  // yellow
+    0x07E0,  // green
+    0x07FF,  // cyan
+    0x3D9F,  // blue
+    0xB81F,  // purple
+    0xFB56,  // pink
+};
+static char slotHex[COLOURS][7];
+
+static void updateSlots() {
+  // The nearest airborne planes (list is nearest first)
+  int nearest[COLOURS], n = 0;
+  for (int i = 0; i < list.count && n < COLOURS; i++)
+    if (!list.ac[i].onGround) nearest[n++] = i;
+  // Free slots whose plane is no longer among them
+  for (auto& s : slotHex) {
+    bool keep = false;
+    for (int k = 0; k < n && !keep; k++) keep = !strcmp(s, list.ac[nearest[k]].hex);
+    if (!keep) s[0] = 0;
+  }
+  // Give the newcomers a free slot
+  for (int k = 0; k < n; k++) {
+    const char* hex = list.ac[nearest[k]].hex;
+    bool has = false;
+    for (auto& s : slotHex) has = has || !strcmp(s, hex);
+    if (has) continue;
+    for (auto& s : slotHex)
+      if (!s[0]) { strlcpy(s, hex, sizeof(s)); break; }
+  }
+}
+
+static int slotOf(const char* hex) {
+  for (int s = 0; s < COLOURS; s++)
+    if (slotHex[s][0] && !strcmp(slotHex[s], hex)) return s;
+  return -1;
+}
+
+// ---------------------------------------------------------------------------
+// Radar
+// ---------------------------------------------------------------------------
+static bool toScreenNm(float dx, float dy, int& x, int& y) {
+  float k = RR / rangeNm();
+  x = RCX + (int)roundf(dx * k);
+  y = RCY - (int)roundf(dy * k);
+  return (dx * dx + dy * dy) * k * k <= (float)(RR + 2) * (RR + 2);
+}
+
+static bool toScreen(float lat, float lon, int& x, int& y) {
+  float dx, dy;
+  offsetNm(lat, lon, dx, dy);
+  return toScreenNm(dx, dy, x, y);
+}
+
+static void drawMap() {
+  if (!mapReady) return;
+  const float k = RR / rangeNm(), lim2 = (float)RR * RR;
+  float xs[32], ys[32];
+  for (int i = 0; i < mapCoastChunks(); i++) {
+    int n = mapCoastPoints(i, xs, ys, 32);
+    int px = 0, py = 0;
+    bool pin = false;
+    for (int j = 0; j < n; j++) {
+      float fx = xs[j] * k, fy = ys[j] * k;
+      bool in = fx * fx + fy * fy <= lim2;
+      int x = RCX + (int)fx, y = RCY - (int)fy;
+      if (j && in && pin) cv.drawLine(px, py, x, y, C_COAST);
+      px = x;
+      py = y;
+      pin = in;
+    }
+  }
+  for (int i = 0; i < mapRunways(); i++) {
+    float x1, y1, x2, y2;
+    mapRunway(i, x1, y1, x2, y2);
+    x1 *= k; y1 *= k; x2 *= k; y2 *= k;
+    if (x1 * x1 + y1 * y1 > lim2 || x2 * x2 + y2 * y2 > lim2) continue;
+    int ax = RCX + (int)x1, ay = RCY - (int)y1, bx = RCX + (int)x2, by = RCY - (int)y2;
+    for (int o = -1; o <= 1; o++) {  // 3 px wide
+      if (abs(bx - ax) > abs(by - ay)) cv.drawLine(ax, ay + o, bx, by + o, C_RUNWAY);
+      else cv.drawLine(ax + o, ay, bx + o, by, C_RUNWAY);
+    }
+  }
+  cv.setTextDatum(TL_DATUM);
+  cv.setTextColor(C_AIRPORT);
+  for (int i = 0; i < mapAirports(); i++) {
+    float x, y;
+    char code[5];
+    uint8_t kind;
+    mapAirport(i, x, y, code, kind);
+    if (kind != 1 && rangeNm() > 20) continue;
+    x *= k;
+    y *= k;
+    if (x * x + y * y > lim2) continue;
+    cv.drawString(code, RCX + (int)x + 6, RCY - (int)y + 4, 2);
+  }
+}
+
+static void drawPlane(int x, int y, float trk, uint16_t col, float scale) {
+  if (isnan(trk)) {
+    cv.fillCircle(x, y, 4 * scale, col);
+    return;
+  }
+  float t = trk * geo::DEG2RAD;
+  float sx = sinf(t), cy = -cosf(t), px = -cy, py = sx;
+  float L = 11 * scale, B = 6 * scale, Wd = 6.5f * scale;
+  int nx = x + sx * L, ny = y + cy * L;
+  int lx = x - sx * B + px * Wd, ly = y - cy * B + py * Wd;
+  int rx = x - sx * B - px * Wd, ry = y - cy * B - py * Wd;
+  int bx = x - sx * 2 * scale, by = y - cy * 2 * scale;
+  cv.fillTriangle(nx, ny, lx, ly, bx, by, col);
+  cv.fillTriangle(nx, ny, rx, ry, bx, by, col);
+}
+
+static void statusLine(char* buf, size_t len, uint16_t& col) {
+  if (WiFi.status() != WL_CONNECTED) {
+    openWifiStatus(buf, len);
+    col = TFT_YELLOW;
+    return;
+  }
+  statusText(buf, len, col);
+}
+
+static void drawRadar() {
+  cv.fillSprite(C_BG);
+  char buf[48];
+
+  // Status line
+  uint16_t col;
+  statusLine(buf, sizeof(buf), col);
+  cv.setTextDatum(TL_DATUM);
+  cv.setTextColor(col);
+  cv.drawString(buf, 8, 6, 2);
+  cv.setTextDatum(TR_DATUM);
+  cv.setTextColor(C_DIM);
+  snprintf(buf, sizeof(buf), "%u planes", list.count);
+  cv.drawString(buf, W - 8, 6, 2);
+  cv.setTextDatum(TL_DATUM);
+  openWifiStatus(buf, sizeof(buf));
+  if (WiFi.status() == WL_CONNECTED) cv.drawString(buf, 8, 24, 1);
+
+  drawMap();
+
+  // Rings, crosshair, range labels
+  for (int i = 1; i <= 3; i++) cv.drawCircle(RCX, RCY, RR * i / 3, i == 3 ? 0x0360 : C_RING);
+  cv.drawFastHLine(RCX - RR, RCY, RR * 2, C_RING);
+  cv.drawFastVLine(RCX, RCY - RR, RR * 2, C_RING);
+  cv.setTextColor(C_RING_TXT);
+  cv.setTextDatum(TL_DATUM);
+  for (int i = 1; i <= 3; i++) {
+    float nm = rangeNm() * i / 3;
+    if (nm < 10 && fmodf(nm, 1) > 0.05f) snprintf(buf, sizeof(buf), "%.1f", nm);
+    else snprintf(buf, sizeof(buf), "%d", (int)roundf(nm));
+    int r = RR * i / 3;
+    cv.drawString(buf, RCX + r * 0.707f + 3, RCY + r * 0.707f - 3, 2);
+  }
+  cv.setTextDatum(MC_DATUM);
+  cv.drawString("N", RCX, RCY - RR + 10, 2);
+
+  if (!mapReady && WiFi.status() == WL_CONNECTED) {
+    cv.setTextColor(C_DIM);
+    cv.drawString("Finding where you are...", RCX, RCY + 40, 2);
+  }
+
+  // Grey dots for the planes without a colour, coloured planes on top
+  int sx[MAX_AIRCRAFT], sy[MAX_AIRCRAFT];
+  bool on[MAX_AIRCRAFT];
+  for (int i = 0; i < list.count; i++) {
+    float lat, lon;
+    currentPos(list.ac[i], lat, lon);
+    on[i] = toScreen(lat, lon, sx[i], sy[i]);
+    if (on[i] && slotOf(list.ac[i].hex) < 0) cv.fillCircle(sx[i], sy[i], 3, C_DIM);
+  }
+  for (int i = list.count - 1; i >= 0; i--) {
+    int s = slotOf(list.ac[i].hex);
+    if (s < 0) continue;
+    const Aircraft& a = list.ac[i];
+    uint16_t c = PALETTE[s];
+    // trail
+    if (trailOf[i] >= 0) {
+      const Trail& t = trails[trailOf[i]];
+      int px = 0, py = 0;
+      bool pin = false;
+      for (int k = 0; k < t.n; k++) {
+        int x, y;
+        bool in = toScreenNm(t.x[k] / 100.0f, t.y[k] / 100.0f, x, y);
+        if (k && in && pin) cv.drawLine(px, py, x, y, scale565(c, 0.2f + 0.35f * k / t.n));
+        px = x;
+        py = y;
+        pin = in;
+      }
+      if (pin && on[i]) cv.drawLine(px, py, sx[i], sy[i], scale565(c, 0.55f));
+    }
+    if (!on[i]) continue;
+    // 1-minute speed vector
+    if (!isnan(a.gs) && !isnan(a.track)) {
+      float len = (a.gs / 60.0f) * RR / rangeNm(), tr = a.track * geo::DEG2RAD;
+      if (len > 3) cv.drawLine(sx[i], sy[i], sx[i] + sinf(tr) * len, sy[i] - cosf(tr) * len, scale565(c, 0.5f));
+    }
+    drawPlane(sx[i], sy[i], a.track, c, 1.0f);
+    cv.setTextDatum(TL_DATUM);
+    cv.setTextColor(c);
+    cv.drawString(a.label(), sx[i] + 10, sy[i] - 18, 2);
+  }
+
+  // Home
+  cv.drawFastHLine(RCX - 6, RCY, 13, TFT_WHITE);
+  cv.drawFastVLine(RCX, RCY - 6, 13, TFT_WHITE);
+  cv.drawCircle(RCX, RCY, 3, TFT_WHITE);
+
+  // Bottom line
+  cv.setTextDatum(BL_DATUM);
+  cv.setTextColor(C_DIM);
+  snprintf(buf, sizeof(buf), "%d nm", (int)rangeNm());
+  cv.drawString(buf, 8, H - 6, 2);
+  cv.setTextDatum(BR_DATUM);
+  cv.drawString("tap for routes", W - 8, H - 6, 2);
+}
+
+// ---------------------------------------------------------------------------
+// Route list: one row per coloured plane, nearest first
+// ---------------------------------------------------------------------------
+static void putText(const char* text, int x, int y, int font, uint16_t col, int maxW, uint8_t datum = TL_DATUM) {
+  char buf[64];
+  strlcpy(buf, text, sizeof(buf));
+  int n = strlen(buf);
+  while (n > 2 && cv.textWidth(buf, font) > maxW) {
+    buf[--n] = 0;
+    buf[n - 1] = '.';
+    buf[n - 2] = '.';
+  }
+  cv.setTextDatum(datum);
+  cv.setTextColor(col);
+  cv.drawString(buf, x, y, font);
+}
+
+static void drawList() {
+  cv.fillSprite(C_BG);
+  char buf[64], alt[16];
+  cv.setTextDatum(TL_DATUM);
+  cv.setTextColor(TFT_WHITE);
+  cv.drawString("Routes", 10, 8, 4);
+  uint16_t col;
+  statusLine(buf, sizeof(buf), col);
+  putText(buf, W - 10, 14, 2, col, 200, TR_DATUM);
+
+  int row = 0;
+  const int top = 46, rowH = 50;
+  for (int i = 0; i < list.count && row < COLOURS; i++) {
+    int s = slotOf(list.ac[i].hex);
+    if (s < 0) continue;
+    const Aircraft& a = list.ac[i];
+    int y = top + row * rowH;
+    uint16_t c = PALETTE[s];
+    cv.fillCircle(16, y + 14, 9, c);
+
+    // Line 1: callsign, then the route on the right
+    putText(a.label(), 34, y + 2, 4, c, 130);
+    float lat, lon;
+    currentPos(a, lat, lon);
+    RouteInfo r;
+    bool have = a.callsign[0] && netGetRoute(a.callsign, r, lat, lon, a.track);
+    const char* detail = "";
+    if (!a.callsign[0]) {
+      putText("no callsign", W - 10, y + 6, 2, C_DIM, 190, TR_DATUM);
+    } else if (!have) {
+      putText("looking up...", W - 10, y + 6, 2, C_DIM, 190, TR_DATUM);
+    } else if (!r.found) {
+      putText(r.error ? "lookup failed" : "route unknown", W - 10, y + 6, 2, C_DIM, 190, TR_DATUM);
+    } else {
+      // "LHR > DOH" with a drawn arrow (the fonts have no arrow character)
+      uint16_t rc = r.plausible ? TFT_WHITE : TFT_ORANGE;
+      int wTo = cv.textWidth(r.to.code, 4), wFrom = cv.textWidth(r.from.code, 4);
+      int xr = W - 10;
+      putText(r.to.code, xr, y + 2, 4, rc, 80, TR_DATUM);
+      int ax = xr - wTo - 26;
+      cv.fillTriangle(ax + 14, y + 14, ax + 4, y + 8, ax + 4, y + 20, rc);
+      cv.drawFastHLine(ax - 2, y + 14, 8, rc);
+      putText(r.from.code, ax - 6, y + 2, 4, rc, 80, TR_DATUM);
+      (void)wFrom;
+      snprintf(buf, sizeof(buf), "%s - %s", r.from.city, r.to.city);
+      detail = buf;
+      if (!r.plausible) detail = "route may be wrong for this flight";
+    }
+
+    // Line 2: cities (or a note), type and altitude
+    fmtAlt(a, alt, sizeof(alt), true);
+    char line2[96];
+    snprintf(line2, sizeof(line2), "%s%s%s  %s ft", detail, detail[0] ? "  " : "", a.type, alt);
+    putText(line2, 34, y + 30, 2, C_DIM, W - 44);
+    row++;
+  }
+  if (!row) {
+    cv.setTextDatum(MC_DATUM);
+    cv.setTextColor(C_DIM);
+    cv.drawString(list.count ? "Only ground traffic nearby" : "No planes yet", W / 2, H / 2, 4);
+  }
+  cv.setTextDatum(BC_DATUM);
+  cv.setTextColor(C_DIM);
+  cv.drawString("tap for radar", W / 2, H - 4, 2);
+}
+
+// ---------------------------------------------------------------------------
+// Touch: a tap switches between radar and routes
+// ---------------------------------------------------------------------------
+enum View { V_RADAR, V_LIST };
+static View view = V_RADAR;
+static uint32_t listSince = 0;
+static bool touchDown = false;
+static uint32_t lastTouchMs = 0;
+
+bool uiIsTouched() {
+  int x, y;
+  return amoledTouch(x, y);
+}
+
+static void handleTouch() {
+  static uint32_t lastPoll = 0, upAt = 0;
+  if (millis() - lastPoll < 20) return;
+  lastPoll = millis();
+  int x, y;
+  bool now = amoledTouch(x, y);
+  if (now && !touchDown && millis() - upAt > 200) {
+    touchDown = true;
+    lastTouchMs = millis();
+    view = view == V_RADAR ? V_LIST : V_RADAR;
+    listSince = millis();
+  } else if (!now && touchDown) {
+    touchDown = false;
+    upAt = millis();
+  }
+}
+
+// ---------------------------------------------------------------------------
+void uiBegin() {
+  amoledBegin();
+  amoledBrightness(KEYCHAIN_BRIGHTNESS);
+  cv.setColorDepth(16);
+  cvOk = cv.createSprite(W, H) != nullptr;  // PSRAM
+  if (!cvOk) Serial.println("[ui] couldn't allocate the frame buffer");
+  coreInitZoom();
+}
+
+void uiSplash(const char* title, const char* line1, const char* line2) {
+  if (!cvOk) return;
+  cv.fillSprite(C_BG);
+  cv.setTextDatum(MC_DATUM);
+  cv.setTextColor(0x07FF);
+  cv.drawString(title, W / 2, H / 2 - 40, 4);
+  cv.setTextColor(TFT_WHITE);
+  if (line1) cv.drawString(line1, W / 2, H / 2 + 10, 2);
+  if (line2) cv.drawString(line2, W / 2, H / 2 + 34, 2);
+  present();
+}
+
+void uiShowPortal(const char*) {}  // the keychain never opens a setup portal
+int uiLightReading() { return -1; }  // no light sensor
+void uiMapReady(bool ok) { mapReady = ok; }
+
+void uiLoop() {
+  handleTouch();
+  CoreUpdate cu = coreUpdate();
+  if (cu.fresh) updateSlots();
+  if (view == V_LIST && millis() - listSince > KEYCHAIN_LIST_SEC * 1000UL) view = V_RADAR;
+
+  static uint32_t lastFrame = 0;
+  uint32_t period = view == V_RADAR ? 50 : 250;  // the list only changes as routes arrive
+  if (millis() - lastFrame < period) return;
+  lastFrame = millis();
+  if (view == V_RADAR) drawRadar();
+  else drawList();
+  present();
+}
+#endif  // BOARD_AMOLED18

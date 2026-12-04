@@ -2,7 +2,9 @@
 #include "config.h"
 #include <Preferences.h>
 #include <WiFi.h>
+#ifndef BOARD_AMOLED18
 #include <WiFiManager.h>
+#endif
 
 Settings settings;
 static Preferences prefs;
@@ -225,6 +227,7 @@ const char* settingsApplyAlerts(uint8_t alerts, const char* overheadNm, const ch
   return nullptr;
 }
 
+#ifndef BOARD_AMOLED18  // the keychain has no setup portal
 static bool shouldSave = false;
 
 void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*)) {
@@ -287,6 +290,7 @@ void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*)) {
     ESP.restart();
   }
 }
+#endif
 
 void settingsRequestPortal() {
   prefs.begin("flights", false);
