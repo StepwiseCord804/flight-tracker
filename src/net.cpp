@@ -135,6 +135,7 @@ static void adjustFetchRadius(const AircraftList& l, int asked) {
     next = asked * 3 / 2 + 10;             // list not full: there may be more further out
   }
   if (next < 10) next = 10;
+  if (l.count >= MAX_AIRCRAFT && asked < full && abs(next - asked) * 8 <= asked) return;  // close enough: keep it
   fetchRadius = next >= full ? 0 : next;
   if (next < full && next != asked)
     Serial.printf("[net] next fetch radius %d nm (of %d)\n", next, full);

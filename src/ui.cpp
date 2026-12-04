@@ -311,6 +311,117 @@ static void drawMapStrip(TFT_eSprite& s, int oy) {
   }
 }
 
+// The map in screen coordinates, rebuilt only when the view changes (zoom,
+// centre or location). Reading and projecting it from flash for every strip of
+// every frame cost ~6 ms a frame. If a very detailed coastline doesn't fit,
+// the map is drawn straight from flash as before.
+struct Seg { int16_t x0, y0, x1, y1; };
+struct MapLabel { int16_t x, y; char code[5]; };
+static const int MAP_SEGS = 600, MAP_RWYS = 96, MAP_LABELS = 48;
+static Seg mapSegs[MAP_SEGS], mapRwys[MAP_RWYS];
+static MapLabel mapLabels[MAP_LABELS];
+static int nMapSegs = 0, nMapRwys = 0, nMapLabels = 0;
+static bool mapCacheOk = false;
+static uint32_t mapGeneration = 1, cacheGeneration = 0;
+static float cacheRange = -1, cacheCx = NAN, cacheCy = NAN;
+
+static void buildMapCache() {
+  if (cacheGeneration == mapGeneration && cacheRange == rangeNm() && cacheCx == centerDx && cacheCy == centerDy)
+    return;
+  cacheGeneration = mapGeneration;
+  cacheRange = rangeNm();
+  cacheCx = centerDx;
+  cacheCy = centerDy;
+  nMapSegs = nMapRwys = nMapLabels = 0;
+  mapCacheOk = true;
+
+  const float k = RR / rangeNm();
+  const float lim2 = (float)RR * RR;
+  const float cx = centerDx, cy = centerDy;
+  float xs[32], ys[32];
+  for (int i = 0; i < mapCoastChunks() && mapCacheOk; i++) {
+    MapBox b = mapCoastBounds(i);
+    if (RCY - (b.y0 - cy) * k < 0 || RCY - (b.y1 - cy) * k > RADAR) continue;
+    if (RCX + (b.x1 - cx) * k < 0 || RCX + (b.x0 - cx) * k > RADAR) continue;
+    int n = mapCoastPoints(i, xs, ys, 32);
+    int px = 0, py = 0;
+    bool pin = false;
+    for (int j = 0; j < n; j++) {
+      float fx = (xs[j] - cx) * k, fy = (ys[j] - cy) * k;
+      bool in = fx * fx + fy * fy <= lim2;
+      int x = RCX + (int)fx, y = RCY - (int)fy;
+      if (j && in && pin) {
+        if (nMapSegs == MAP_SEGS) { mapCacheOk = false; break; }
+        mapSegs[nMapSegs++] = {(int16_t)px, (int16_t)py, (int16_t)x, (int16_t)y};
+      }
+      px = x;
+      py = y;
+      pin = in;
+    }
+  }
+  for (int i = 0; i < mapRunways() && nMapRwys < MAP_RWYS; i++) {
+    float x1, y1, x2, y2;
+    mapRunway(i, x1, y1, x2, y2);
+    x1 = (x1 - cx) * k; y1 = (y1 - cy) * k; x2 = (x2 - cx) * k; y2 = (y2 - cy) * k;
+    if (x1 * x1 + y1 * y1 > lim2 || x2 * x2 + y2 * y2 > lim2) continue;
+    mapRwys[nMapRwys++] = {(int16_t)(RCX + (int)x1), (int16_t)(RCY - (int)y1), (int16_t)(RCX + (int)x2),
+                           (int16_t)(RCY - (int)y2)};
+  }
+  for (int i = 0; i < mapAirports() && nMapLabels < MAP_LABELS; i++) {
+    float x, y;
+    MapLabel& l = mapLabels[nMapLabels];
+    uint8_t kind;
+    mapAirport(i, x, y, l.code, kind);
+    if (kind != 1 && rangeNm() > 20) continue;  // medium airports only when zoomed in
+    x = (x - cx) * k;
+    y = (y - cy) * k;
+    if (x * x + y * y > lim2) continue;
+    l.x = RCX + (int)x + 5;
+    l.y = RCY - (int)y + 3;
+    nMapLabels++;
+  }
+}
+
+static void drawMapCached(TFT_eSprite& s, int oy) {
+  for (int i = 0; i < nMapSegs; i++) {
+    const Seg& g = mapSegs[i];
+    if (inStrip(g.y0 - oy, g.y1 - oy)) s.drawLine(g.x0, g.y0 - oy, g.x1, g.y1 - oy, C_COAST);
+  }
+  for (int i = 0; i < nMapRwys; i++) {
+    const Seg& g = mapRwys[i];
+    int ay = g.y0 - oy, by = g.y1 - oy;
+    if ((ay < -2 && by < -2) || (ay > STRIP_H + 2 && by > STRIP_H + 2)) continue;
+    s.drawLine(g.x0, ay, g.x1, by, C_RUNWAY);
+    // second pixel row/column so runways read as solid bars
+    if (abs(g.x1 - g.x0) > abs(by - ay)) s.drawLine(g.x0, ay + 1, g.x1, by + 1, C_RUNWAY);
+    else s.drawLine(g.x0 + 1, ay, g.x1 + 1, by, C_RUNWAY);
+  }
+  s.setTextDatum(TL_DATUM);
+  s.setTextColor(C_AIRPORT);
+  for (int i = 0; i < nMapLabels; i++) {
+    int ty = mapLabels[i].y - oy;
+    if (ty > STRIP_H || ty < -8) continue;
+    s.drawString(mapLabels[i].code, mapLabels[i].x, ty, 1);
+  }
+}
+
+// A 1-pixel circle, visiting only the rows inside this strip. The library's
+// drawCircle walks the whole circle, and the radar drew every ring once per
+// strip: ~7 ms a frame.
+static void drawRing(TFT_eSprite& s, int cx, int cy, int r, uint16_t col) {
+  int ya = cy - r < 0 ? 0 : cy - r, yb = cy + r > STRIP_H - 1 ? STRIP_H - 1 : cy + r;
+  const float r2 = (float)r * r;
+  for (int y = ya; y <= yb; y++) {
+    float dy = fabsf((float)(y - cy));
+    float lo = dy + 0.5f, hi = dy - 0.5f < 0 ? 0 : dy - 0.5f;
+    int xa = (int)roundf(lo * lo < r2 ? sqrtf(r2 - lo * lo) : 0);  // inner end of this row's run
+    int xb = (int)roundf(sqrtf(r2 - hi * hi));                      // outer end
+    if (xb < xa) xb = xa;
+    s.drawFastHLine(cx - xb, y, xb - xa + 1, col);
+    s.drawFastHLine(cx + xa, y, xb - xa + 1, col);
+  }
+}
+
 static void drawAlertBanner(TFT_eSprite& s, int oy) {
   char l1[48], l2[64];
   if (!alertText(l1, sizeof(l1), l2, sizeof(l2))) return;
@@ -362,11 +473,11 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
   }
 
   uint32_t t1 = micros();
-  if (mapReady && settings.showMap) drawMapStrip(s, oy);
+  if (mapReady && settings.showMap) mapCacheOk ? drawMapCached(s, oy) : drawMapStrip(s, oy);
   uint32_t t2 = micros();
 
   // Range rings, crosshair, bezel ticks
-  for (int i = 1; i <= 3; i++) s.drawCircle(RCX, cy, RR * i / 3, i == 3 ? 0x0360 : C_RING);
+  for (int i = 1; i <= 3; i++) drawRing(s, RCX, cy, RR * i / 3, i == 3 ? 0x0360 : C_RING);
   s.drawFastHLine(RCX - RR, cy, RR * 2, C_RING);
   s.drawFastVLine(RCX, cy - RR, RR * 2, C_RING);
   if (!ticksReady) prepareTicks();
@@ -418,7 +529,7 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
 
     // 1-minute speed vector
     if (b.vec && inStrip(y, b.vy - oy)) s.drawLine(x, y, b.vx, b.vy - oy, scale565(col, 0.45f));
-    if (y < -24 || y > STRIP_H + 24) continue;  // nothing else reaches this strip
+    if (y < -16 || y > STRIP_H + 16) continue;  // nothing else reaches this strip (labels, rings)
 
     // Phosphor effect: brightest just after the sweep passes, with a ping ring.
     float glow = 1.0f;
@@ -471,6 +582,8 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
   tPlanes += t5 - t4;
 }
 
+static uint32_t kindsVersion = UINT32_MAX;
+
 static void drawRadarStrips() {
   diagUi("drawing radar");
   const uint32_t frameStart = millis();
@@ -491,7 +604,7 @@ static void drawRadarStrips() {
     if (b.on) visible++;
     float brg = atan2f(x - RCX, RCY - y) * geo::RAD2DEG;
     b.sinceSweep = fmodf(f.sweepDeg - brg + 720.0f, 360.0f);
-    b.kind = notableKind(list.ac[i]);
+    if (kindsVersion != list.version) b.kind = notableKind(list.ac[i]);  // string checks: once per fetch
     const Aircraft& a = list.ac[i];
     b.col = altColor(a);
     b.vec = false;
@@ -514,6 +627,8 @@ static void drawRadarStrips() {
     }
   }
   f.labels = visible <= 25;
+  kindsVersion = list.version;
+  if (mapReady && settings.showMap) buildMapCache();
   tPrep += micros() - prepStart;
 
   if (dmaOk) tft.startWrite();
@@ -1452,4 +1567,7 @@ void uiLoop() {
   }
 }
 
-void uiMapReady(bool ok) { mapReady = ok; }
+void uiMapReady(bool ok) {
+  mapReady = ok;
+  mapGeneration++;  // the map was (re)loaded: rebuild the screen copy
+}
