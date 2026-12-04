@@ -9,6 +9,11 @@
 //
 // Reads the connection in blocks (when given the Client): going through TLS
 // one byte at a time made a 300 KB answer take ~9 s.
+//
+// Never busy-waits: the JSON parser reads through readBytes(), and Arduino's
+// own version spins without pausing while it waits for data. A network stall
+// of 5 s in the middle of an aircraft then starved the idle task, and the task
+// watchdog restarted the board. Ours sleeps 1 ms between tries.
 class BodyStream : public Stream {
  public:
   BodyStream(Stream& raw, bool chunked, uint32_t timeoutMs = 8000, Client* bulk = nullptr)
@@ -39,10 +44,32 @@ class BodyStream : public Stream {
 
   size_t write(uint8_t) override { return 0; }
 
+  using Stream::readBytes;
+  size_t readBytes(char* buf, size_t len) override {
+    size_t n = 0;
+    uint32_t t0 = millis();
+    while (n < len) {
+      int c = read();
+      if (c >= 0) {
+        buf[n++] = (char)c;
+        continue;
+      }
+      if (done_ || (bulk_ && !bulk_->connected() && raw_.available() <= 0)) break;  // body ended
+      if (millis() - t0 >= timeoutMs_) break;
+      delay(1);
+    }
+    return n;
+  }
+
  private:
   // ---- buffered access to the connection
   bool fill() {
     bufPos_ = bufLen_ = 0;
+    // Even with data pouring in, let the idle task run now and then.
+    if (millis() - lastPause_ >= 50) {
+      delay(1);
+      lastPause_ = millis();
+    }
     if (bulk_) {
       int a = raw_.available();
       if (a <= 0) return false;
@@ -112,4 +139,5 @@ class BodyStream : public Stream {
   bool done_ = false;
   uint8_t buf_[512];
   size_t bufPos_ = 0, bufLen_ = 0;
+  uint32_t lastPause_ = 0;
 };

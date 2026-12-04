@@ -50,7 +50,7 @@ class Stream : public Print {
   virtual int read() = 0;
   virtual int peek() = 0;
   void setTimeout(uint32_t ms) { timeout_ = ms; }
-  size_t readBytes(char* buf, size_t len) {
+  virtual size_t readBytes(char* buf, size_t len) {  // virtual on the ESP32 too
     size_t n = 0;
     uint32_t t0 = millis();
     while (n < len && millis() - t0 < timeout_) {
@@ -67,5 +67,6 @@ class Stream : public Print {
 class Client : public Stream {
  public:
   virtual int read(uint8_t* buf, size_t size) = 0;
+  virtual uint8_t connected() { return 1; }
   using Stream::read;
 };

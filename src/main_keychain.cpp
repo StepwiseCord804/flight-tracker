@@ -4,6 +4,7 @@
 // No settings page, no setup hotspot, no web server: outgoing connections only.
 #ifdef BOARD_AMOLED18
 #include <Arduino.h>
+#include <esp_task_wdt.h>
 #include <WiFi.h>
 #include "config.h"
 #include "settings.h"
@@ -55,6 +56,8 @@ void setup() {
   Serial.begin(115200);
   Serial.println("\n[boot] Flight Tracker keychain");
 
+  // Wait longer than the default 5 s before treating the board as frozen
+  esp_task_wdt_init(FREEZE_RESTART_SEC, true);
   settingsLoad();
   // Fixed behaviour: nothing is configurable on the keychain
   settings.locSet = false;

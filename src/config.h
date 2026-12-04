@@ -64,6 +64,10 @@
 #define KEYCHAIN_POCKET_REFRESH_SEC 60  // plane updates while the screen sleeps
 #define KEYCHAIN_DEEP_SLEEP_MIN 15  // then deep sleep after this long; a touch wakes it
 
+// If part of the program stops responding for this long, restart the board
+// (the ESP32's own default is 5 s, which a slow network patch could trip).
+#define FREEZE_RESTART_SEC   30
+
 // Follow a plane: hold a finger on it this long
 #define FOLLOW_HOLD_MS       700
 

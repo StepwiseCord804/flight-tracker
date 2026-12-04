@@ -1,6 +1,7 @@
 // CYD Flight Tracker
 // Live aircraft around you on an ESP32-2432S028R "Cheap Yellow Display".
 #include <Arduino.h>
+#include <esp_task_wdt.h>
 #include <WiFi.h>
 #include "config.h"
 #include "settings.h"
@@ -22,6 +23,8 @@ void setup() {
   Serial.begin(115200);
   Serial.println("\n[boot] CYD Flight Tracker");
 
+  // Wait longer than the default 5 s before treating the board as frozen
+  esp_task_wdt_init(FREEZE_RESTART_SEC, true);
   settingsLoad();
   settingsNoteBoot();
   logMem("boot");
