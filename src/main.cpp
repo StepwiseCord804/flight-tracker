@@ -6,6 +6,7 @@
 #include "settings.h"
 #include "net.h"
 #include "ui.h"
+#include "web.h"
 
 void setup() {
   Serial.begin(115200);
@@ -28,18 +29,20 @@ void setup() {
   uiSplash("Flight Tracker", "Connecting to WiFi...");
   settingsConnectWifi(portal, uiShowPortal);
 
-  char line[48];
-  snprintf(line, sizeof(line), "%.4f, %.4f  r=%unm", settings.lat, settings.lon, settings.radiusNm);
-  uiSplash("Connected", WiFi.localIP().toString().c_str(), line);
+  char url[48];
+  snprintf(url, sizeof(url), "http://%s", WiFi.localIP().toString().c_str());
+  uiSplash("Connected", "Settings page:", url);
   Serial.printf("[boot] IP %s, home %.4f,%.4f, radius %u nm, source %s\n",
                 WiFi.localIP().toString().c_str(), settings.lat, settings.lon,
                 settings.radiusNm, settings.source);
-  delay(1200);
+  webBegin();
+  delay(3000);
 
   netBegin();
 }
 
 void loop() {
   uiLoop();
+  webLoop();
   delay(5);
 }

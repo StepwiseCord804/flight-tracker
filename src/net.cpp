@@ -1,6 +1,7 @@
 #include "net.h"
 #include "settings.h"
 #include "parse.h"
+#include "bodystream.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -33,8 +34,8 @@ static void setError(const char* msg) {
 }
 
 // ---------------------------------------------------------------------------
-// HTTP helper: opens url (http or https) with HTTP/1.0 so the body is not
-// chunked and can be streamed straight into the JSON parser.
+// HTTP helper: GETs url (http or https) over HTTP/1.1 and exposes the body as
+// a stream (de-chunked if needed) that goes straight into the JSON parser.
 // ---------------------------------------------------------------------------
 class Request {
  public:
@@ -48,21 +49,30 @@ class Request {
       plain.setTimeout(STREAM_TIMEOUT_MS / 1000);
       if (!http.begin(plain, url)) return -1;
     }
-    http.useHTTP10(true);
+    http.useHTTP10(false);  // adsb.lol answers HTTP/1.0 with 426
     http.setReuse(false);
     http.setTimeout(STREAM_TIMEOUT_MS);
     http.setConnectTimeout(8000);
     http.setUserAgent(USER_AGENT);
     http.addHeader("Accept", "application/json");
-    const char* hdrs[] = {"Retry-After"};
-    http.collectHeaders(hdrs, 1);
-    return http.GET();
+    const char* hdrs[] = {"Retry-After", "Transfer-Encoding"};
+    http.collectHeaders(hdrs, 2);
+    int code = http.GET();
+    if (code > 0) {
+      bool chunked = http.header("Transfer-Encoding").indexOf("chunked") >= 0;
+      body = new BodyStream(http.getStream(), chunked, STREAM_TIMEOUT_MS);
+    }
+    return code;
   }
-  Stream& stream() { return http.getStream(); }
+  Stream& stream() { return *body; }
   int retryAfter() { return http.header("Retry-After").toInt(); }
-  ~Request() { http.end(); }
+  ~Request() {
+    delete body;
+    http.end();
+  }
 
  private:
+  BodyStream* body = nullptr;
   WiFiClientSecure secure;
   WiFiClient plain;
   HTTPClient http;
@@ -108,6 +118,7 @@ static void doFetch() {
     memcpy(&shared, &work, sizeof(work));
     status.lastOkMs = millis();
     status.totalSeen = seen;
+    status.kept = work.count;
     status.error[0] = 0;
     status.nextFetchMs = started + refreshMs;
     Serial.printf("[net] %u aircraft in response, %u kept, %lums\n", seen, work.count,

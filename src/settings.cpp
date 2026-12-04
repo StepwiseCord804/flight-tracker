@@ -74,6 +74,46 @@ const char* settingsApPassword() {
   return pw;
 }
 
+static bool parseNum(const char* s, double lo, double hi, double& out) {
+  if (!s) return false;
+  while (isspace((uint8_t)*s)) s++;
+  char* end;
+  out = strtod(s, &end);
+  if (end == s) return false;
+  while (isspace((uint8_t)*end)) end++;
+  return *end == 0 && out >= lo && out <= hi;
+}
+
+const char* settingsApply(const char* lat, const char* lon, const char* radius,
+                          const char* refresh, const char* source, const char* brightness) {
+  double la, lo, r, rf, br = settings.brightness;
+  if (!parseNum(lat, -90, 90, la)) return "Latitude must be a number from -90 to 90";
+  if (!parseNum(lon, -180, 180, lo)) return "Longitude must be a number from -180 to 180";
+  if (la == 0 && lo == 0) return "Please enter your location";
+  if (!parseNum(radius, 1, 250, r)) return "Radius must be 1 to 250 nautical miles";
+  if (!parseNum(refresh, 2, 3600, rf)) return "Refresh must be 2 to 3600 seconds";
+  if (brightness && !parseNum(brightness, 5, 255, br)) return "Brightness must be 5 to 255";
+
+  char src[sizeof(settings.source)];
+  const char* s = source ? source : "";
+  while (isspace((uint8_t)*s)) s++;
+  strlcpy(src, s, sizeof(src));
+  for (int i = strlen(src) - 1; i >= 0 && isspace((uint8_t)src[i]); i--) src[i] = 0;
+  bool known = !strcmp(src, "adsblol") || !strcmp(src, "adsbfi") || !strcmp(src, "airplaneslive") ||
+               !strncmp(src, "http://", 7) || !strncmp(src, "https://", 8);
+  if (!known) return "Source must be adsblol, adsbfi, airplaneslive or an http:// URL";
+
+  if ((uint16_t)r != settings.radiusNm) settings.zoomIdx = 255;  // re-pick zoom
+  settings.lat = la;
+  settings.lon = lo;
+  settings.radiusNm = (uint16_t)r;
+  settings.refreshSec = (uint16_t)rf;
+  settings.brightness = (uint8_t)br;
+  strlcpy(settings.source, src, sizeof(settings.source));
+  settingsSave();
+  return nullptr;
+}
+
 static bool shouldSave = false;
 
 void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*)) {
@@ -117,24 +157,10 @@ void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*)) {
                         : wm.autoConnect(SETUP_AP_NAME, apPass);
 
   if (shouldSave) {
-    float la = atof(pLat.getValue()), lo = atof(pLon.getValue());
-    if (la >= -90 && la <= 90 && lo >= -180 && lo <= 180 && !(la == 0 && lo == 0)) {
-      settings.lat = la;
-      settings.lon = lo;
-    }
-    int r = atoi(pRadius.getValue());
-    if (r >= 1 && r <= 250) settings.radiusNm = r;
-    int rf = atoi(pRefresh.getValue());
-    if (rf >= 2 && rf <= 3600) settings.refreshSec = rf;
-    if (strlen(pSource.getValue()) > 0) {
-      strlcpy(settings.source, pSource.getValue(), sizeof(settings.source));
-      // trim whitespace people paste in
-      for (int i = strlen(settings.source) - 1; i >= 0 && isspace((uint8_t)settings.source[i]); i--)
-        settings.source[i] = 0;
-    }
-    settings.zoomIdx = 255;  // pick a zoom that fits the new radius
-    settingsSave();
-    Serial.println("[settings] saved from portal");
+    const char* err = settingsApply(pLat.getValue(), pLon.getValue(), pRadius.getValue(),
+                                    pRefresh.getValue(), pSource.getValue(), nullptr);
+    if (err) Serial.printf("[settings] portal values not saved: %s\n", err);
+    else Serial.println("[settings] saved from portal");
   }
 
   if (!ok || WiFi.status() != WL_CONNECTED) {

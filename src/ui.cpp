@@ -2,7 +2,9 @@
 #include "aircraft.h"
 #include "net.h"
 #include "settings.h"
+#include "web.h"
 #include <SPI.h>
+#include <WiFi.h>
 #include <TFT_eSPI.h>
 #include <XPT2046_Touchscreen.h>
 
@@ -41,6 +43,7 @@ static char selHex[7] = "";
 static Aircraft selCopy;          // last known data of the selected aircraft
 static bool selValid = false;
 static int listScroll = 0;
+static uint32_t infoUntil = 0;  // settings-address screen shown until then
 static const int LIST_ROWS = 9;
 static uint8_t zoomIdx = 0;
 static uint8_t zoomCount = 0;
@@ -346,7 +349,18 @@ static void drawPanelDynamic() {
   tft.setTextPadding(0);
 }
 
+static void showSettingsAddress() {
+  char ip[40];
+  snprintf(ip, sizeof(ip), "http://%s", WiFi.localIP().toString().c_str());
+  uiSplash("Settings page", ip, "or http://" WEB_HOSTNAME ".local");
+  infoUntil = millis() + 6000;
+}
+
 static void radarTap(int x, int y) {
+  if (x >= PX && y < 60) {  // tap the FLIGHTS header
+    showSettingsAddress();
+    return;
+  }
   if (x >= PX) {
     if (inRect(x, y, PX, BTN_ZOOM_Y, PW / 2, BTN_H) && zoomIdx > 0) zoomIdx--;
     else if (inRect(x, y, PX + PW / 2, BTN_ZOOM_Y, PW / 2, BTN_H) && zoomIdx + 1 < zoomCount) zoomIdx++;
@@ -622,6 +636,11 @@ static void handleTouch() {
     down = true;
     downAt = millis();
     longShown = false;
+    if (infoUntil) {  // any tap closes the address screen
+      infoUntil = 0;
+      viewDirty = true;
+      return;
+    }
     View before = view;
     switch (view) {
       case V_RADAR: radarTap(x, y); break;
@@ -715,6 +734,11 @@ void uiShowPortal(const char* apName) {
 void uiLoop() {
   handleTouch();
   if (longShown) return;  // keep the setup message visible until release
+  if (infoUntil) {
+    if ((int32_t)(millis() - infoUntil) < 0) return;
+    infoUntil = 0;
+    viewDirty = true;
+  }
 
   bool fresh = netGetAircraft(list);
   if (fresh && listScroll >= list.count) listScroll = 0;

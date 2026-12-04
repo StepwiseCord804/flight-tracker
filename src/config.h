@@ -1,6 +1,7 @@
 // Compile-time defaults. Most of these can be changed at runtime from the
 // WiFi setup portal (see README), so you normally don't need to edit this file.
 #pragma once
+#include <stdint.h>
 
 // ---------------------------------------------------------------------------
 // Location defaults (used until you set your own in the setup portal)

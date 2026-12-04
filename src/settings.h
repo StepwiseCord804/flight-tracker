@@ -21,6 +21,12 @@ void settingsBuildUrl(char* buf, size_t len);
 // credentials (or if forcePortal is true). Never returns without WiFi.
 void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char* apName));
 
+// Validates and applies values typed into a form (setup portal or settings
+// page), then saves them. Either all are applied or none: returns nullptr on
+// success, otherwise a message saying what is wrong. brightness may be null.
+const char* settingsApply(const char* lat, const char* lon, const char* radius,
+                          const char* refresh, const char* source, const char* brightness);
+
 // Password of the setup WiFi network (SETUP_AP_PASSWORD, or a per-board one).
 const char* settingsApPassword();
 

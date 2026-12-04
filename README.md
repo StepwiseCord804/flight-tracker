@@ -137,8 +137,23 @@ Libraries are downloaded automatically and the display driver is configured in
    - **Source** (see below).
 4. Press **Save**. The board connects and starts tracking.
 
-To change settings later, either **touch and hold the screen while it boots**, or
-**press and hold anywhere for 5 seconds** while it's running, then release.
+## Settings page
+
+While the tracker is running it also serves a settings page on your home WiFi.
+Open it from any phone or computer on the same network:
+
+- **http://flighttracker.local** (works on iPhone, Mac and Windows), or
+- the board's IP address, e.g. `http://192.168.1.23`. The address is shown for a
+  few seconds after the board connects, and any time you **tap `FLIGHTS`** at the
+  top of the radar's side panel.
+
+From there you can change your location, radius, refresh interval, brightness and
+data source (saving restarts the tracker), see whether data is coming in, restart
+it, or forget the WiFi network to run setup again. The page has no password, so
+anyone on your home network can open it.
+
+You can still reach the setup network directly: **touch and hold the screen while
+it boots**, or **press and hold anywhere for 5 seconds** while it's running.
 
 ## Data sources
 
@@ -166,6 +181,7 @@ open in the detail view.
 | Radar | `+` / `-` | zoom in / out (remembered) |
 | Radar | `LIST` | list view |
 | Radar | `BRIGHT` | cycle backlight brightness |
+| Radar | `FLIGHTS` (top of side panel) | show the settings page address |
 | List | a row | open its details |
 | List | `UP` / `DOWN` | page through the list |
 | Detail | `< PREV` / `NEXT >` | step through aircraft by distance |
@@ -198,6 +214,8 @@ core 1: UI loop ──► 240×240 8-bit sprite (radar, ~20 fps) + side panel
 - `src/parse.cpp` – streaming parser for readsb-format JSON
 - `src/ui.cpp` – radar, list and detail screens, touch
 - `src/settings.cpp` – WiFiManager portal and saved preferences
+- `src/web.cpp` – settings page on the home network
+- `src/bodystream.h` – decodes chunked HTTP/1.1 responses for the parser
 - `test/host/` – parser unit tests that run on a PC (`test/host/run.sh`)
 
 HTTPS certificates are not verified (the data is public and read-only), which keeps

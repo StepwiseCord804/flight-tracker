@@ -5,6 +5,7 @@
 #include <sstream>
 #include <assert.h>
 #include "parse.h"
+#include "bodystream.h"
 
 // Stream over a string that sometimes pretends no data has arrived yet,
 // like a real TCP socket.
@@ -116,6 +117,48 @@ int main(int argc, char** argv) {
   for (int i = 0; i < list.count; i++) nearest &= strtol(list.ac[i].hex, nullptr, 16) < MAX_AIRCRAFT;
   CHECK(sorted);
   CHECK(nearest);
+
+  printf("chunked transfer encoding\n");
+  {
+    // Re-encode the inline sample as HTTP/1.1 chunks of varying size.
+    std::string body = sample, enc;
+    srand(42);
+    for (size_t i = 0; i < body.size();) {
+      size_t n = 1 + rand() % 300;
+      if (i + n > body.size()) n = body.size() - i;
+      char hdr[16];
+      snprintf(hdr, sizeof(hdr), "%zx%s\r\n", n, (i == 0) ? ";ext=1" : "");
+      enc += hdr;
+      enc += body.substr(i, n);
+      enc += "\r\n";
+      i += n;
+    }
+    enc += "0\r\n\r\n";
+    StringStream raw(enc, true);
+    BodyStream bs(raw, true, 2000);
+    e = parseAircraftStream(bs, list, 51.47f, -0.4543f, 40, seen);
+    CHECK(e == nullptr);
+    CHECK(seen == 6 && list.count == 2);
+    CHECK(list.count == 2 && strcmp(list.ac[1].callsign, "BCS2696") == 0);
+
+    // Whole decoded body must match byte for byte, and end cleanly.
+    StringStream raw2(enc, true);
+    BodyStream bs2(raw2, true, 2000);
+    std::string out;
+    // read() is non-blocking like a socket: retry until 200 ms of silence.
+    for (uint32_t last = millis(); millis() - last < 200;) {
+      int c = bs2.read();
+      if (c >= 0) { out += (char)c; last = millis(); }
+    }
+    CHECK(out == body);
+
+    // Not chunked: passes bytes straight through.
+    StringStream raw3(body, false);
+    BodyStream bs3(raw3, false, 2000);
+    std::string out3;
+    for (int c; (c = bs3.read()) >= 0;) out3 += (char)c;
+    CHECK(out3 == body);
+  }
 
   // Optional: real captured responses passed on the command line.
   for (int i = 1; i + 2 < argc; i += 3) {

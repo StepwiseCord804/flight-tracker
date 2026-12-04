@@ -10,6 +10,7 @@ struct NetStatus {
   uint32_t lastOkMs = 0;       // millis() of last successful fetch
   uint32_t nextFetchMs = 0;    // when the next fetch is due
   uint16_t totalSeen = 0;      // aircraft in response before filtering
+  uint16_t kept = 0;           // aircraft within the radius
   bool fetching = false;
   char error[48] = "";
 };
