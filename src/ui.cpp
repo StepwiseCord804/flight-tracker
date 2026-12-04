@@ -176,8 +176,7 @@ static TFT_eSprite stripA(&tft), stripB(&tft);
 static TFT_eSprite* strips[2] = {&stripA, &stripB};
 static bool stripsOk = false, dmaOk = false;
 
-static const uint32_t SWEEP_MS = 4000;   // one revolution
-static const float SWEEP_TRAIL_DEG = 70; // length of the fading glow behind it
+static const uint32_t SWEEP_MS = SWEEP_SECONDS * 1000UL;  // one revolution
 
 // Per-frame precomputed aircraft state
 struct Blip {
@@ -258,10 +257,10 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
   char buf[16];
   s.fillSprite(C_BG);
 
-  // Sweep: a smooth fading wedge behind a bright leading edge.
+  // Sweep: a sharp line, optionally with a fading wedge behind it.
   if (RADAR_SWEEP) {
-    const int steps = 35;
-    const float stepDeg = SWEEP_TRAIL_DEG / steps;
+    const int steps = SWEEP_GLOW_DEG > 0 ? 35 : 0;
+    const float stepDeg = (float)SWEEP_GLOW_DEG / 35;
     for (int k = steps - 1; k >= 0; k--) {
       float a0 = (f.sweepDeg - k * stepDeg) * geo::DEG2RAD;
       float a1 = (f.sweepDeg - (k + 1) * stepDeg) * geo::DEG2RAD;
@@ -272,7 +271,7 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
                      RCX + sinf(a1) * RR, cy - cosf(a1) * RR, c);
     }
     float a = f.sweepDeg * geo::DEG2RAD;
-    s.drawLine(RCX, cy, RCX + sinf(a) * RR, cy - cosf(a) * RR, tft.color565(90, 255, 160));
+    s.drawLine(RCX, cy, RCX + sinf(a) * RR, cy - cosf(a) * RR, tft.color565(40, 200, 90));
   }
 
   // Range rings, crosshair, bezel ticks
@@ -301,7 +300,7 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
   s.drawString("W", 5, cy, 1);
 
   // Trails (oldest point dimmest), ending at the plane's current position
-  for (int i = 0; i < list.count && i < trailCount; i++) {
+  for (int i = 0; PLANE_TRAILS && i < list.count && i < trailCount; i++) {
     const Blip& b = blips[i];
     int n = trails[i].n;
     if (!b.on || n == 0) continue;

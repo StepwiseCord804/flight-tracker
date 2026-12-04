@@ -24,7 +24,7 @@ Layout of the main screen:
 - **Radar view** – planes drawn as arrows pointing along their track, coloured by
   altitude (orange = low → green → blue → magenta = high), labelled with callsign
   and flight level, with a 1-minute speed vector and a trail of where they've
-  been. A rotating sweep with a fading glow lights each plane up as it passes.
+  been. A rotating sweep line lights each plane up as it passes.
   Drawn in full 16-bit colour and sent to the screen by DMA for smooth motion.
 - **Smooth motion** – positions are dead-reckoned between fetches, so planes glide
   instead of jumping every refresh.
