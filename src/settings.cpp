@@ -1,0 +1,136 @@
+#include "settings.h"
+#include "config.h"
+#include <Preferences.h>
+#include <WiFi.h>
+#include <WiFiManager.h>
+
+Settings settings;
+static Preferences prefs;
+
+void settingsLoad() {
+  prefs.begin("flights", true);
+  settings.lat = prefs.getFloat("lat", DEFAULT_LAT);
+  settings.lon = prefs.getFloat("lon", DEFAULT_LON);
+  settings.radiusNm = prefs.getUShort("radius", DEFAULT_RADIUS_NM);
+  settings.refreshSec = prefs.getUShort("refresh", DEFAULT_REFRESH_SEC);
+  settings.brightness = prefs.getUChar("bright", DEFAULT_BRIGHTNESS);
+  settings.zoomIdx = prefs.getUChar("zoom", 255);
+  String src = prefs.getString("source", DEFAULT_SOURCE);
+  prefs.end();
+  strlcpy(settings.source, src.c_str(), sizeof(settings.source));
+
+  if (settings.radiusNm < 1) settings.radiusNm = 1;
+  if (settings.radiusNm > 250) settings.radiusNm = 250;
+  if (settings.refreshSec < 2) settings.refreshSec = 2;
+}
+
+void settingsSave() {
+  prefs.begin("flights", false);
+  prefs.putFloat("lat", settings.lat);
+  prefs.putFloat("lon", settings.lon);
+  prefs.putUShort("radius", settings.radiusNm);
+  prefs.putUShort("refresh", settings.refreshSec);
+  prefs.putUChar("bright", settings.brightness);
+  prefs.putUChar("zoom", settings.zoomIdx);
+  prefs.putString("source", settings.source);
+  prefs.end();
+}
+
+void settingsBuildUrl(char* buf, size_t len) {
+  const char* s = settings.source;
+  int r = settings.radiusNm;
+  if (strncmp(s, "http", 4) == 0) {
+    strlcpy(buf, s, len);  // local receiver: fetch everything, filter on device
+  } else if (strcmp(s, "adsbfi") == 0) {
+    snprintf(buf, len, "https://opendata.adsb.fi/api/v3/lat/%.4f/lon/%.4f/dist/%d",
+             settings.lat, settings.lon, r);
+  } else if (strcmp(s, "airplaneslive") == 0) {
+    snprintf(buf, len, "https://api.airplanes.live/v2/point/%.4f/%.4f/%d",
+             settings.lat, settings.lon, r);
+  } else {  // adsblol (default)
+    snprintf(buf, len, "https://api.adsb.lol/v2/point/%.4f/%.4f/%d",
+             settings.lat, settings.lon, r);
+  }
+}
+
+static bool shouldSave = false;
+
+void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*)) {
+  WiFi.mode(WIFI_STA);
+
+  char lat[16], lon[16], radius[8], refresh[8];
+  snprintf(lat, sizeof(lat), "%.5f", settings.lat);
+  snprintf(lon, sizeof(lon), "%.5f", settings.lon);
+  snprintf(radius, sizeof(radius), "%u", settings.radiusNm);
+  snprintf(refresh, sizeof(refresh), "%u", settings.refreshSec);
+
+  WiFiManager wm;
+  WiFiManagerParameter hdr("<hr><h3>Flight tracker</h3>");
+  WiFiManagerParameter pLat("lat", "Your latitude (e.g. 51.4700)", lat, 15);
+  WiFiManagerParameter pLon("lon", "Your longitude (e.g. -0.4543)", lon, 15);
+  WiFiManagerParameter pRadius("radius", "Radius in nautical miles (1-250)", radius, 5);
+  WiFiManagerParameter pRefresh("refresh", "Refresh interval, seconds", refresh, 5);
+  WiFiManagerParameter pSource(
+      "source", "Source: adsblol, adsbfi, airplaneslive, or http://.../aircraft.json",
+      settings.source, sizeof(settings.source) - 1);
+  wm.addParameter(&hdr);
+  wm.addParameter(&pLat);
+  wm.addParameter(&pLon);
+  wm.addParameter(&pRadius);
+  wm.addParameter(&pRefresh);
+  wm.addParameter(&pSource);
+
+  shouldSave = false;
+  wm.setSaveParamsCallback([]() { shouldSave = true; });
+  wm.setSaveConfigCallback([]() { shouldSave = true; });
+  wm.setConnectTimeout(20);
+  wm.setTitle("Flight Tracker");
+  static void (*portalCb)(const char*) = nullptr;
+  portalCb = onPortal;
+  wm.setAPCallback([](WiFiManager* m) {
+    if (portalCb) portalCb(m->getConfigPortalSSID().c_str());
+  });
+
+  bool ok = forcePortal ? wm.startConfigPortal(SETUP_AP_NAME) : wm.autoConnect(SETUP_AP_NAME);
+
+  if (shouldSave) {
+    float la = atof(pLat.getValue()), lo = atof(pLon.getValue());
+    if (la >= -90 && la <= 90 && lo >= -180 && lo <= 180 && !(la == 0 && lo == 0)) {
+      settings.lat = la;
+      settings.lon = lo;
+    }
+    int r = atoi(pRadius.getValue());
+    if (r >= 1 && r <= 250) settings.radiusNm = r;
+    int rf = atoi(pRefresh.getValue());
+    if (rf >= 2 && rf <= 3600) settings.refreshSec = rf;
+    if (strlen(pSource.getValue()) > 0) {
+      strlcpy(settings.source, pSource.getValue(), sizeof(settings.source));
+      // trim whitespace people paste in
+      for (int i = strlen(settings.source) - 1; i >= 0 && isspace((uint8_t)settings.source[i]); i--)
+        settings.source[i] = 0;
+    }
+    settings.zoomIdx = 255;  // pick a zoom that fits the new radius
+    settingsSave();
+    Serial.println("[settings] saved from portal");
+  }
+
+  if (!ok || WiFi.status() != WL_CONNECTED) {
+    Serial.println("[wifi] not connected, restarting");
+    delay(1000);
+    ESP.restart();
+  }
+}
+
+void settingsRequestPortal() {
+  prefs.begin("flights", false);
+  prefs.putBool("portal", true);
+  prefs.end();
+}
+
+bool settingsTakePortalRequest() {
+  prefs.begin("flights", false);
+  bool v = prefs.getBool("portal", false);
+  if (v) prefs.remove("portal");
+  prefs.end();
+  return v;
+}

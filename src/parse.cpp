@@ -1,0 +1,154 @@
+#include "parse.h"
+#include <ArduinoJson.h>
+
+static const uint32_t READ_TIMEOUT_MS = 8000;
+
+static int readWait(Stream& s) {
+  uint32_t t0 = millis();
+  while (millis() - t0 < READ_TIMEOUT_MS) {
+    int c = s.read();
+    if (c >= 0) return c;
+    delay(2);
+  }
+  return -1;
+}
+
+static int peekWait(Stream& s) {
+  uint32_t t0 = millis();
+  while (millis() - t0 < READ_TIMEOUT_MS) {
+    int c = s.peek();
+    if (c >= 0) return c;
+    delay(2);
+  }
+  return -1;
+}
+
+// Advance the stream to just past `"ac":[` or `"aircraft":[` (whitespace ignored).
+static bool seekAircraftArray(Stream& s) {
+  static const char* keys[] = {"\"ac\":[", "\"aircraft\":["};
+  char win[16] = {0};
+  const size_t W = sizeof(win) - 1;
+  for (uint32_t n = 0; n < 200000; n++) {
+    int c = readWait(s);
+    if (c < 0) return false;
+    if (isspace(c)) continue;
+    memmove(win, win + 1, W - 1);
+    win[W - 1] = (char)c;
+    for (const char* k : keys) {
+      size_t kl = strlen(k);
+      if (strncmp(win + W - kl, k, kl) == 0) return true;
+    }
+  }
+  return false;
+}
+
+void copyTrim(char* dst, size_t len, const char* src) {
+  if (!src) { dst[0] = 0; return; }
+  while (*src == ' ') src++;
+  strlcpy(dst, src, len);
+  for (int i = (int)strlen(dst) - 1; i >= 0 && dst[i] == ' '; i--) dst[i] = 0;
+}
+
+static bool isEmergencySquawk(const char* sq) {
+  return !strcmp(sq, "7500") || !strcmp(sq, "7600") || !strcmp(sq, "7700");
+}
+
+static void addAircraft(JsonObject o, AircraftList& out, float homeLat, float homeLon,
+                        float radiusNm, uint32_t nowMs) {
+  if (!o["lat"].is<float>() || !o["lon"].is<float>()) return;
+
+  float seenPos = o["seen_pos"] | (o["seen"] | 0.0f);
+  if (seenPos > STALE_AFTER_SEC) return;
+
+  Aircraft a;
+  memset(&a, 0, sizeof(a));
+  a.lat = o["lat"];
+  a.lon = o["lon"];
+
+  JsonVariant alt = o["alt_baro"];
+  if (alt.is<const char*>()) {
+    a.onGround = strcmp(alt.as<const char*>(), "ground") == 0;
+  } else if (alt.is<float>()) {
+    a.altFt = alt.as<int32_t>();
+    a.hasAlt = true;
+  } else if (o["alt_geom"].is<float>()) {
+    a.altFt = o["alt_geom"].as<int32_t>();
+    a.hasAlt = true;
+  }
+  if (a.onGround && !SHOW_GROUND_TRAFFIC) return;
+
+  a.distNm = geo::distanceNm(homeLat, homeLon, a.lat, a.lon);
+  if (a.distNm > radiusNm) return;
+  a.bearing = geo::bearingDeg(homeLat, homeLon, a.lat, a.lon);
+
+  const char* hex = o["hex"] | "";
+  if (*hex == '~') hex++;  // non-ICAO address (TIS-B etc.)
+  copyTrim(a.hex, sizeof(a.hex), hex);
+  for (char* p = a.hex; *p; p++) *p = toupper(*p);
+  copyTrim(a.callsign, sizeof(a.callsign), o["flight"] | "");
+  copyTrim(a.reg, sizeof(a.reg), o["r"] | "");
+  copyTrim(a.type, sizeof(a.type), o["t"] | "");
+  copyTrim(a.squawk, sizeof(a.squawk), o["squawk"] | "");
+  copyTrim(a.category, sizeof(a.category), o["category"] | "");
+
+  a.gs = o["gs"].is<float>() ? o["gs"].as<float>() : NAN;
+  a.track = o["track"].is<float>()          ? o["track"].as<float>()
+            : o["true_heading"].is<float>() ? o["true_heading"].as<float>()
+                                            : NAN;
+  a.vrateFpm = o["baro_rate"] | (o["geom_rate"] | 0);
+  a.seenPos = seenPos;
+  a.fetchedMs = nowMs;
+
+  const char* em = o["emergency"] | "none";
+  a.emergency = strcmp(em, "none") != 0 || isEmergencySquawk(a.squawk);
+
+  // Keep only the nearest MAX_AIRCRAFT.
+  if (out.count < MAX_AIRCRAFT) {
+    out.ac[out.count++] = a;
+    return;
+  }
+  int far = 0;
+  for (int i = 1; i < out.count; i++)
+    if (out.ac[i].distNm > out.ac[far].distNm) far = i;
+  if (a.distNm < out.ac[far].distNm) out.ac[far] = a;
+}
+
+const char* parseAircraftStream(Stream& s, AircraftList& out, float homeLat, float homeLon,
+                                float radiusNm, uint16_t& seen) {
+  static char err[48];
+  out.count = 0;
+  seen = 0;
+
+  JsonDocument filter;
+  for (const char* k : {"hex", "flight", "r", "t", "alt_baro", "alt_geom", "gs", "track",
+                        "true_heading", "baro_rate", "geom_rate", "squawk", "emergency",
+                        "category", "lat", "lon", "seen_pos", "seen"})
+    filter[k] = true;
+
+  if (!seekAircraftArray(s)) return "No aircraft in response";
+
+  JsonDocument doc;
+  uint32_t nowMs = millis();
+  for (;;) {
+    int c = peekWait(s);
+    if (c < 0) return "Read timeout";
+    if (c == ']') break;
+    if (c == ',' || isspace(c)) { s.read(); continue; }
+    DeserializationError e = deserializeJson(doc, s, DeserializationOption::Filter(filter));
+    if (e) {
+      snprintf(err, sizeof(err), "JSON: %s", e.c_str());
+      return err;
+    }
+    seen++;
+    if (doc.is<JsonObject>()) addAircraft(doc.as<JsonObject>(), out, homeLat, homeLon, radiusNm, nowMs);
+  }
+
+  // Nearest first.
+  for (int i = 1; i < out.count; i++) {
+    Aircraft t = out.ac[i];
+    int j = i - 1;
+    while (j >= 0 && out.ac[j].distNm > t.distNm) { out.ac[j + 1] = out.ac[j]; j--; }
+    out.ac[j + 1] = t;
+  }
+  return nullptr;
+}

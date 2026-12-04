@@ -1,0 +1,269 @@
+#include "net.h"
+#include "settings.h"
+#include "parse.h"
+#include <WiFi.h>
+#include <WiFiClientSecure.h>
+#include <HTTPClient.h>
+#include <ArduinoJson.h>
+
+static SemaphoreHandle_t mtx;
+static AircraftList shared;     // last good result, protected by mtx
+static AircraftList work;       // parse buffer, only touched by the net task
+static NetStatus status;
+static volatile bool fetchNow = false;
+
+static const int CACHE_N = 8;
+static RouteInfo routeCache[CACHE_N];
+static AirframeInfo frameCache[CACHE_N];
+static int routeNext = 0, frameNext = 0;
+static char pendingRoute[9] = "";
+static char pendingFrame[7] = "";
+
+static const char* USER_AGENT = "CYD-FlightTracker/1.0 (ESP32)";
+static const uint32_t STREAM_TIMEOUT_MS = 8000;
+
+struct Lock {
+  Lock() { xSemaphoreTake(mtx, portMAX_DELAY); }
+  ~Lock() { xSemaphoreGive(mtx); }
+};
+
+static void setError(const char* msg) {
+  Lock l;
+  strlcpy(status.error, msg, sizeof(status.error));
+}
+
+// ---------------------------------------------------------------------------
+// HTTP helper: opens url (http or https) with HTTP/1.0 so the body is not
+// chunked and can be streamed straight into the JSON parser.
+// ---------------------------------------------------------------------------
+class Request {
+ public:
+  int get(const char* url) {
+    bool https = strncmp(url, "https:", 6) == 0;
+    if (https) {
+      secure.setInsecure();  // public, read-only data; skip CA bundle
+      secure.setTimeout(STREAM_TIMEOUT_MS / 1000);
+      if (!http.begin(secure, url)) return -1;
+    } else {
+      plain.setTimeout(STREAM_TIMEOUT_MS / 1000);
+      if (!http.begin(plain, url)) return -1;
+    }
+    http.useHTTP10(true);
+    http.setReuse(false);
+    http.setTimeout(STREAM_TIMEOUT_MS);
+    http.setConnectTimeout(8000);
+    http.setUserAgent(USER_AGENT);
+    http.addHeader("Accept", "application/json");
+    const char* hdrs[] = {"Retry-After"};
+    http.collectHeaders(hdrs, 1);
+    return http.GET();
+  }
+  Stream& stream() { return http.getStream(); }
+  int retryAfter() { return http.header("Retry-After").toInt(); }
+  ~Request() { http.end(); }
+
+ private:
+  WiFiClientSecure secure;
+  WiFiClient plain;
+  HTTPClient http;
+};
+
+static uint32_t backoffSec = 0;
+
+static void doFetch() {
+  char url[200];
+  settingsBuildUrl(url, sizeof(url));
+  { Lock l; status.fetching = true; }
+  Serial.printf("[net] GET %s (heap %u, max block %u)\n", url, ESP.getFreeHeap(),
+                ESP.getMaxAllocHeap());
+
+  uint32_t started = millis();
+  Request req;
+  int code = req.get(url);
+  bool ok = false;
+  uint16_t seen = 0;
+  int retryAfter = 0;
+
+  if (code == 200) {
+    const char* err = parseAircraftStream(req.stream(), work, settings.lat, settings.lon,
+                                          settings.radiusNm, seen);
+    ok = err == nullptr;
+    if (err) setError(err);
+  } else {
+    char msg[48];
+    if (code < 0) snprintf(msg, sizeof(msg), "%s", HTTPClient::errorToString(code).c_str());
+    else if (code == 429) snprintf(msg, sizeof(msg), "Rate limited (429)");
+    else snprintf(msg, sizeof(msg), "HTTP %d", code);
+    setError(msg);
+    if (code == 429) retryAfter = req.retryAfter();
+  }
+
+  uint32_t refreshMs = settings.refreshSec * 1000UL;
+  Lock l;
+  status.fetching = false;
+  status.lastHttpCode = code;
+  if (ok) {
+    backoffSec = 0;
+    work.version = shared.version + 1;
+    memcpy(&shared, &work, sizeof(work));
+    status.lastOkMs = millis();
+    status.totalSeen = seen;
+    status.error[0] = 0;
+    status.nextFetchMs = started + refreshMs;
+    Serial.printf("[net] %u aircraft in response, %u kept, %lums\n", seen, work.count,
+                  millis() - started);
+  } else {
+    backoffSec = backoffSec ? min<uint32_t>(backoffSec * 2, 300) : max<uint32_t>(settings.refreshSec, 10);
+    if (retryAfter > 0) backoffSec = max<uint32_t>(backoffSec, retryAfter);
+    status.nextFetchMs = millis() + backoffSec * 1000UL;
+    Serial.printf("[net] fetch failed: %s, retry in %lus\n", status.error, backoffSec);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// adsbdb.com lookups
+// ---------------------------------------------------------------------------
+static void lookupRoute(const char* cs) {
+  RouteInfo r;
+  memset(&r, 0, sizeof(r));
+  strlcpy(r.key, cs, sizeof(r.key));
+
+  char url[96];
+  snprintf(url, sizeof(url), "https://api.adsbdb.com/v0/callsign/%s", cs);
+  Request req;
+  int code = req.get(url);
+  if (code == 200) {
+    JsonDocument filter;
+    JsonObject fr = filter["response"]["flightroute"].to<JsonObject>();
+    fr["airline"]["name"] = true;
+    for (const char* k : {"origin", "destination"}) {
+      fr[k]["iata_code"] = true;
+      fr[k]["icao_code"] = true;
+      fr[k]["municipality"] = true;
+    }
+    JsonDocument doc;
+    if (!deserializeJson(doc, req.stream(), DeserializationOption::Filter(filter))) {
+      JsonObject f = doc["response"]["flightroute"];
+      if (!f.isNull()) {
+        r.found = true;
+        copyTrim(r.airline, sizeof(r.airline), f["airline"]["name"] | "");
+        copyTrim(r.fromIata, sizeof(r.fromIata), f["origin"]["iata_code"] | (f["origin"]["icao_code"] | "?"));
+        copyTrim(r.toIata, sizeof(r.toIata), f["destination"]["iata_code"] | (f["destination"]["icao_code"] | "?"));
+        copyTrim(r.fromCity, sizeof(r.fromCity), f["origin"]["municipality"] | "");
+        copyTrim(r.toCity, sizeof(r.toCity), f["destination"]["municipality"] | "");
+      }
+    }
+  }
+  // 404 = unknown callsign -> cache as not found. Other errors: also cache so
+  // we don't hammer the service; it'll be retried once evicted.
+  r.done = true;
+  Lock l;
+  routeCache[routeNext] = r;
+  routeNext = (routeNext + 1) % CACHE_N;
+  pendingRoute[0] = 0;
+}
+
+static void lookupAirframe(const char* hex) {
+  AirframeInfo a;
+  memset(&a, 0, sizeof(a));
+  strlcpy(a.hex, hex, sizeof(a.hex));
+
+  char url[96];
+  snprintf(url, sizeof(url), "https://api.adsbdb.com/v0/aircraft/%s", hex);
+  Request req;
+  if (req.get(url) == 200) {
+    JsonDocument filter;
+    JsonObject f = filter["response"]["aircraft"].to<JsonObject>();
+    f["manufacturer"] = true;
+    f["type"] = true;
+    f["registered_owner"] = true;
+    JsonDocument doc;
+    if (!deserializeJson(doc, req.stream(), DeserializationOption::Filter(filter))) {
+      JsonObject o = doc["response"]["aircraft"];
+      if (!o.isNull()) {
+        a.found = true;
+        copyTrim(a.maker, sizeof(a.maker), o["manufacturer"] | "");
+        copyTrim(a.model, sizeof(a.model), o["type"] | "");
+        copyTrim(a.owner, sizeof(a.owner), o["registered_owner"] | "");
+      }
+    }
+  }
+  a.done = true;
+  Lock l;
+  frameCache[frameNext] = a;
+  frameNext = (frameNext + 1) % CACHE_N;
+  pendingFrame[0] = 0;
+}
+
+bool netGetRoute(const char* cs, RouteInfo& out) {
+  if (!ENABLE_ROUTE_LOOKUP || !cs || !cs[0]) return false;
+  Lock l;
+  for (auto& r : routeCache)
+    if (r.done && strcmp(r.key, cs) == 0) { out = r; return true; }
+  strlcpy(pendingRoute, cs, sizeof(pendingRoute));
+  return false;
+}
+
+bool netGetAirframe(const char* hex, AirframeInfo& out) {
+  if (!ENABLE_ROUTE_LOOKUP || !hex || !hex[0]) return false;
+  Lock l;
+  for (auto& a : frameCache)
+    if (a.done && strcmp(a.hex, hex) == 0) { out = a; return true; }
+  strlcpy(pendingFrame, hex, sizeof(pendingFrame));
+  return false;
+}
+
+// ---------------------------------------------------------------------------
+static void netTask(void*) {
+  uint32_t lastReconnect = 0;
+  for (;;) {
+    if (WiFi.status() != WL_CONNECTED) {
+      setError("WiFi disconnected");
+      if (millis() - lastReconnect > 15000) {
+        lastReconnect = millis();
+        WiFi.reconnect();
+      }
+      vTaskDelay(pdMS_TO_TICKS(500));
+      continue;
+    }
+
+    uint32_t next;
+    { Lock l; next = status.nextFetchMs; }
+    if (fetchNow || (int32_t)(millis() - next) >= 0) {
+      fetchNow = false;
+      doFetch();
+    }
+
+    char cs[9], hex[7];
+    {
+      Lock l;
+      strlcpy(cs, pendingRoute, sizeof(cs));
+      strlcpy(hex, pendingFrame, sizeof(hex));
+    }
+    if (cs[0]) lookupRoute(cs);
+    if (hex[0]) lookupAirframe(hex);
+
+    vTaskDelay(pdMS_TO_TICKS(100));
+  }
+}
+
+void netBegin() {
+  mtx = xSemaphoreCreateMutex();
+  status.nextFetchMs = millis();
+  // TLS needs a generous stack.
+  xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
+}
+
+bool netGetAircraft(AircraftList& out) {
+  Lock l;
+  if (shared.version == out.version) return false;
+  memcpy(&out, &shared, sizeof(shared));
+  return true;
+}
+
+NetStatus netGetStatus() {
+  Lock l;
+  return status;
+}
+
+void netFetchNow() { fetchNow = true; }

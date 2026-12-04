@@ -1,0 +1,133 @@
+// Host test for parse.cpp:  ./run.sh
+#include <Arduino.h>
+#include <string>
+#include <fstream>
+#include <sstream>
+#include <assert.h>
+#include "parse.h"
+
+// Stream over a string that sometimes pretends no data has arrived yet,
+// like a real TCP socket.
+class StringStream : public Stream {
+ public:
+  StringStream(std::string s, bool stutter) : s_(std::move(s)), stutter_(stutter) {}
+  int available() override { return gap() ? 0 : (int)(s_.size() - pos_); }
+  int read() override {
+    if (pos_ >= s_.size() || gap()) return -1;
+    return (unsigned char)s_[pos_++];
+  }
+  int peek() override {
+    if (pos_ >= s_.size() || gap()) return -1;
+    return (unsigned char)s_[pos_];
+  }
+ private:
+  bool gap() { return stutter_ && (++calls_ % 97 == 0); }
+  std::string s_;
+  size_t pos_ = 0;
+  bool stutter_;
+  unsigned calls_ = 0;
+};
+
+static std::string slurp(const char* path) {
+  std::ifstream f(path);
+  std::stringstream ss;
+  ss << f.rdbuf();
+  return ss.str();
+}
+
+static int failures = 0;
+#define CHECK(c) do { if (!(c)) { printf("  FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); failures++; } } while (0)
+
+static AircraftList list;
+
+static const char* run(const std::string& json, float lat, float lon, float r, uint16_t& seen,
+                       bool stutter = true) {
+  StringStream s(json, stutter);
+  return parseAircraftStream(s, list, lat, lon, r, seen);
+}
+
+int main(int argc, char** argv) {
+  uint16_t seen;
+
+  printf("inline readsb sample\n");
+  std::string sample = R"({"ac":[
+{"hex":"440bcf","type":"adsb_icao","flight":"BCS2696 ","r":"OE-LNZ","t":"B752","alt_baro":2050,"gs":173.5,"track":74.28,"baro_rate":-896,"squawk":"4427","emergency":"none","category":"A4","nav_modes":["approach","tcas"],"lat":51.843933,"lon":-0.546199,"seen_pos":0.337,"mlat":[],"seen":0.9},
+{"hex":"42594f","flight":"SQUID24 ","alt_baro":"ground","gs":20.5,"lat":51.463243,"lon":-0.473099,"seen_pos":3.2},
+{"hex":"~2b0001","alt_baro":35000,"lat":51.5,"lon":-0.40,"seen":1.0,"squawk":"7700"},
+{"hex":"abcdef","alt_baro":12000,"lat":55.0,"lon":-0.40},
+{"hex":"123456","alt_baro":12000,"lat":51.48,"lon":-0.45,"seen_pos":120.0},
+{"hex":"aaaaaa","alt_baro":5000}
+],"msg":"No error","now":1764819000000,"total":6})";
+  const char* e = run(sample, 51.47f, -0.4543f, 40, seen);
+  CHECK(e == nullptr);
+  CHECK(seen == 6);
+  CHECK(list.count == 2);  // ground, out of radius, stale, no-position filtered
+  if (list.count == 2) {
+    CHECK(strcmp(list.ac[0].hex, "2B0001") == 0);          // nearest first, '~' stripped
+    CHECK(list.ac[0].emergency);
+    CHECK(strcmp(list.ac[0].label(), "2B0001") == 0);
+    CHECK(strcmp(list.ac[1].callsign, "BCS2696") == 0);    // trailing spaces trimmed
+    CHECK(strcmp(list.ac[1].reg, "OE-LNZ") == 0);
+    CHECK(strcmp(list.ac[1].type, "B752") == 0);
+    CHECK(list.ac[1].altFt == 2050 && list.ac[1].hasAlt);
+    CHECK(list.ac[1].vrateFpm == -896);
+    CHECK(fabsf(list.ac[1].distNm - 22.76f) < 0.3f);       // API said dst 22.759
+    CHECK(fabsf(list.ac[1].bearing - 351.0f) < 1.0f);      // API said dir 351.0
+    CHECK(!list.ac[1].emergency);
+    CHECK(isnan(list.ac[0].gs) && isnan(list.ac[0].track));
+  }
+
+  printf("dump1090-fa style (spaces, \"aircraft\" key)\n");
+  std::string fa = "{ \"now\" : 1.0,\n  \"messages\" : 5,\n  \"aircraft\" : [\n"
+                   "    {\"hex\":\"a1b2c3\",\"flight\":\"UAL1    \",\"alt_baro\":36000,\"lat\":40.1,\"lon\":-74.0},\n"
+                   "    {\"hex\":\"a1b2c4\",\"alt_baro\":3000,\"lat\":40.0,\"lon\":-74.0}\n  ]\n}\n";
+  e = run(fa, 40.0f, -74.0f, 50, seen);
+  CHECK(e == nullptr);
+  CHECK(seen == 2 && list.count == 2);
+  CHECK(list.count == 2 && strcmp(list.ac[0].hex, "A1B2C4") == 0);
+
+  printf("empty array\n");
+  e = run("{\"ac\":[],\"msg\":\"No error\"}", 0, 0, 10, seen);
+  CHECK(e == nullptr && seen == 0 && list.count == 0);
+
+  printf("error body\n");
+  e = run("{\"error\":\"nope\"}", 0, 0, 10, seen, false);
+  CHECK(e != nullptr);
+
+  printf("truncated body\n");
+  e = run("{\"ac\":[{\"hex\":\"abc\",\"lat\":1", 0, 0, 10, seen, false);
+  CHECK(e != nullptr);
+
+  printf("keeps nearest %d when overloaded\n", MAX_AIRCRAFT);
+  std::string many = "{\"ac\":[";
+  for (int i = 0; i < 300; i++) {
+    char buf[128];
+    // place aircraft at increasing distance, in scrambled order
+    int k = (i * 37) % 300;
+    snprintf(buf, sizeof(buf), "%s{\"hex\":\"%06x\",\"alt_baro\":10000,\"lat\":%.4f,\"lon\":0}",
+             i ? "," : "", k, 0.01 * (k + 1));
+    many += buf;
+  }
+  many += "]}";
+  e = run(many, 0, 0, 100, seen, false);
+  CHECK(e == nullptr && seen == 300 && list.count == MAX_AIRCRAFT);
+  bool sorted = true, nearest = true;
+  for (int i = 1; i < list.count; i++) sorted &= list.ac[i - 1].distNm <= list.ac[i].distNm;
+  for (int i = 0; i < list.count; i++) nearest &= strtol(list.ac[i].hex, nullptr, 16) < MAX_AIRCRAFT;
+  CHECK(sorted);
+  CHECK(nearest);
+
+  // Optional: real captured responses passed on the command line.
+  for (int i = 1; i + 2 < argc; i += 3) {
+    std::string body = slurp(argv[i]);
+    float lat = atof(argv[i + 1]), lon = atof(argv[i + 2]);
+    e = run(body, lat, lon, 250, seen);
+    printf("%s: %s, %u in response, %u kept", argv[i], e ? e : "ok", seen, list.count);
+    if (list.count) printf(", nearest %s %.1fnm", list.ac[0].label(), list.ac[0].distNm);
+    printf("\n");
+    CHECK(e == nullptr);
+  }
+
+  printf(failures ? "\n%d FAILURE(S)\n" : "\nALL PASSED\n", failures);
+  return failures ? 1 : 0;
+}
