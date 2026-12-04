@@ -103,7 +103,9 @@ static void doFetch() {
     if (err) setError(err);
   } else {
     char msg[48];
-    if (code < 0) snprintf(msg, sizeof(msg), "%s", HTTPClient::errorToString(code).c_str());
+    if (code == HTTPC_ERROR_CONNECTION_REFUSED)  // DNS, TCP or TLS setup failed
+      snprintf(msg, sizeof(msg), "No connect, %uK free", ESP.getMaxAllocHeap() / 1024);
+    else if (code < 0) snprintf(msg, sizeof(msg), "%s", HTTPClient::errorToString(code).c_str());
     else if (code == 429) snprintf(msg, sizeof(msg), "Rate limited (429)");
     else snprintf(msg, sizeof(msg), "HTTP %d", code);
     setError(msg);

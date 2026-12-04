@@ -21,7 +21,7 @@
 // ---------------------------------------------------------------------------
 // Behaviour
 // ---------------------------------------------------------------------------
-#define MAX_AIRCRAFT         80     // nearest N aircraft are kept
+#define MAX_AIRCRAFT         60     // nearest N aircraft are kept (memory!)
 #define SHOW_GROUND_TRAFFIC  false  // planes/vehicles reporting "ground"
 #define RADAR_SWEEP          true   // rotating sweep line, planes light up as it passes
 #define SWEEP_SECONDS        6      // time for one full turn of the sweep
