@@ -125,7 +125,9 @@ Libraries are downloaded automatically and the display driver is configured in
 ## First-time setup
 
 1. On first boot the screen shows **WiFi setup**. On your phone, join the WiFi
-   network **`FlightTracker-Setup`**.
+   network **`FlightTracker-Setup`** using the **password shown on the screen**.
+   (It's 8 digits, unique to your board, and stays the same every time. To use
+   your own instead, set `SETUP_AP_PASSWORD` in `src/config.h` and rebuild.)
 2. A setup page opens (or browse to `http://192.168.4.1`). Tap **Configure WiFi**.
 3. Pick your network, enter the password, and fill in:
    - **Latitude / Longitude** of your home in decimal degrees

@@ -53,6 +53,27 @@ void settingsBuildUrl(char* buf, size_t len) {
   }
 }
 
+static_assert(sizeof(SETUP_AP_PASSWORD) == 1 ||
+                  (sizeof(SETUP_AP_PASSWORD) >= 9 && sizeof(SETUP_AP_PASSWORD) <= 64),
+              "SETUP_AP_PASSWORD must be empty or 8-63 characters (WPA2 rule)");
+
+const char* settingsApPassword() {
+  static char pw[64] = "";
+  if (pw[0]) return pw;
+  if (strlen(SETUP_AP_PASSWORD) >= 8) {
+    strlcpy(pw, SETUP_AP_PASSWORD, sizeof(pw));
+  } else {
+    // Derive 8 digits from the chip's factory MAC: stable per board, and
+    // different on every board.
+    uint64_t x = ESP.getEfuseMac();
+    x ^= x >> 33; x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL;
+    x ^= x >> 33;
+    snprintf(pw, sizeof(pw), "%08lu", (unsigned long)(x % 100000000ULL));
+  }
+  return pw;
+}
+
 static bool shouldSave = false;
 
 void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*)) {
@@ -91,7 +112,9 @@ void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*)) {
     if (portalCb) portalCb(m->getConfigPortalSSID().c_str());
   });
 
-  bool ok = forcePortal ? wm.startConfigPortal(SETUP_AP_NAME) : wm.autoConnect(SETUP_AP_NAME);
+  const char* apPass = settingsApPassword();
+  bool ok = forcePortal ? wm.startConfigPortal(SETUP_AP_NAME, apPass)
+                        : wm.autoConnect(SETUP_AP_NAME, apPass);
 
   if (shouldSave) {
     float la = atof(pLat.getValue()), lo = atof(pLon.getValue());

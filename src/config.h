@@ -57,3 +57,6 @@ static const uint16_t ZOOM_LEVELS_NM[] = {2, 5, 10, 20, 40, 80, 150};
 #define TOUCH_Y_MAX   3800
 
 #define SETUP_AP_NAME "FlightTracker-Setup"
+// Password for the setup WiFi network (8-63 characters). Leave empty to use an
+// 8-digit password unique to each board, shown on screen during setup.
+#define SETUP_AP_PASSWORD ""

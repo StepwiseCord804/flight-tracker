@@ -21,6 +21,9 @@ void settingsBuildUrl(char* buf, size_t len);
 // credentials (or if forcePortal is true). Never returns without WiFi.
 void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char* apName));
 
+// Password of the setup WiFi network (SETUP_AP_PASSWORD, or a per-board one).
+const char* settingsApPassword();
+
 // Long-press in the UI sets this flag and reboots into the setup portal.
 void settingsRequestPortal();
 bool settingsTakePortalRequest();
