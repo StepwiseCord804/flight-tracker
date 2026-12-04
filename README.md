@@ -51,8 +51,8 @@ Layout of the main screen:
   - **Data**: airspeed, true airspeed, Mach, GPS altitude, autopilot altitude,
     heading and modes, wind, outside temperature, squawk, data source and signal,
     last heard.
-  - **Aircraft**: a photo (with the photographer's name), manufacturer, model,
-    owner, country, category and military flag.
+  - **Aircraft**: registration, manufacturer, model, type code, owner, country,
+    category and military flag.
 - **Emergencies** – squawk 7500/7600/7700 aircraft blink red.
 - **Phone-based setup** – WiFi, radius and data source are set from a captive
   portal; your location is detected automatically (or enter exact coordinates).
@@ -207,9 +207,8 @@ often, raise the refresh interval. A local receiver has no limits — try a 2–
 refresh.
 
 Routes, airline names and aircraft models come from
-[adsbdb.com](https://www.adsbdb.com), and photos from
-[airport-data.com](https://www.airport-data.com) (credited to the photographer on
-screen). They are only looked up for the aircraft you open in the detail view.
+[adsbdb.com](https://www.adsbdb.com). They are only looked up for the aircraft
+you open in the detail view.
 
 The map uses [Natural Earth](https://www.naturalearthdata.com) coastlines and
 [OurAirports](https://ourairports.com/data/) airports and runways, both public

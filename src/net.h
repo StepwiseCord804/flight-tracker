@@ -47,19 +47,8 @@ struct AirframeInfo {
   char icaoType[5];
   char owner[44];
   char country[28];
-  char photoUrl[112];          // small thumbnail (airport-data.com), may be empty
 };
 
-enum PhotoState : uint8_t { PHOTO_NONE, PHOTO_LOADING, PHOTO_READY, PHOTO_FAILED };
-// Photo error codes (besides HTTP status codes and negative HTTPClient errors)
-enum : int {
-  PHOTO_ERR_LOW_MEMORY = 1001,  // skipped: not enough free memory to try
-  PHOTO_ERR_NO_MEMORY,          // couldn't reserve the buffer
-  PHOTO_ERR_TOO_BIG,
-  PHOTO_ERR_CUT_OFF,            // connection dropped part way
-  PHOTO_ERR_NOT_JPEG,           // downloaded, but not a complete JPEG
-  PHOTO_ERR_PROGRESSIVE,        // progressive JPEG: the board's decoder can't do those
-};
 
 void netBegin();
 // Smallest amount of the network task's stack that has stayed unused (bytes).
@@ -81,10 +70,3 @@ void netFetchNow();
 // lookup the first time and return the cached result once done.
 bool netGetRoute(const char* callsign, RouteInfo& out);
 bool netGetAirframe(const char* hex, AirframeInfo& out);
-// Aircraft photo (JPEG thumbnail), looked up on airport-data.com by hex, with
-// fallbackUrl (adsbdb's link, may be empty) if it has none. Queues the work
-// if needed; once ready, calls draw(jpeg, len) while the data stays valid.
-// credit receives the photographer's name, if known.
-PhotoState netPhoto(const char* hex, const char* fallbackUrl,
-                    void (*draw)(const uint8_t*, size_t), int* errCode = nullptr,
-                    char* credit = nullptr, size_t creditLen = 0);

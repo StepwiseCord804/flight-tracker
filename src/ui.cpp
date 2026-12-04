@@ -8,7 +8,6 @@
 #include <WiFi.h>
 #include <TFT_eSPI.h>
 #include <XPT2046_Touchscreen.h>
-#include <TJpg_Decoder.h>
 
 // ---------------------------------------------------------------------------
 // Layout (landscape 320 x 240)
@@ -1081,35 +1080,10 @@ static View detailBack = V_RADAR;
 static uint8_t detailPage = P_FLIGHT;
 static bool detailClear = true;     // wipe and redraw everything
 static uint32_t detailSig = 0;      // state the screen currently shows
-static bool photoDrawn = false;
 static uint32_t lastHeardDrawn = 0;
 static const int DB_W = SCR_W / 4;  // bottom bar: BACK | PAGE | < PREV | NEXT >
 static const int HDR_H = 50;
 
-// Photo box on the AIRCRAFT page
-static const int PH_X = 8, PH_Y = 56, PH_W = 150, PH_H = 100;
-static int photoOffX = 0, photoOffY = 0;
-
-static bool jpegBlock(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap) {
-  if (y >= PH_Y + PH_H) return false;  // below the box: stop decoding
-  if (x >= PH_X + PH_W) return true;
-  if (y + h > PH_Y + PH_H) h = PH_Y + PH_H - y;
-  tft.pushImage(x, y, w, h, bitmap);
-  return true;
-}
-
-static void drawPhoto(const uint8_t* jpg, size_t len) {
-  uint16_t w = 0, h = 0;
-  TJpgDec.getJpgSize(&w, &h, jpg, len);
-  int ox = w < PH_W ? (PH_W - w) / 2 : 0, oy = h < PH_H ? (PH_H - h) / 2 : 0;
-  tft.fillRect(PH_X, PH_Y, PH_W, PH_H, C_BG);
-  if (TJpgDec.drawJpg(PH_X + ox, PH_Y + oy, jpg, len) != JDR_OK) {
-    tft.fillRect(PH_X, PH_Y, PH_W, PH_H, C_BG);
-    tft.setTextDatum(MC_DATUM);
-    tft.setTextColor(C_DIM, C_BG);
-    tft.drawString("Can't show this photo", PH_X + PH_W / 2, PH_Y + PH_H / 2, 2);
-  }
-}
 
 // Draws text cut to fit maxW pixels ("..." added), padding the rest of the
 // width with the background so old text is overwritten without flicker.
@@ -1174,7 +1148,6 @@ struct DetailInfo {
   bool haveRoute, haveFrame;
   RouteInfo route;
   AirframeInfo frame;
-  PhotoState photo;
 };
 
 static void gatherDetail(DetailInfo& d) {
@@ -1183,9 +1156,6 @@ static void gatherDetail(DetailInfo& d) {
   if (d.live) selCopy = list.ac[idx];
   d.haveRoute = selCopy.callsign[0] && netGetRoute(selCopy.callsign, d.route);
   d.haveFrame = netGetAirframe(selCopy.hex, d.frame);
-  d.photo = PHOTO_NONE;
-  // Photo lookup starts once adsbdb has answered (its link is the fallback).
-  if (d.haveFrame) d.photo = netPhoto(selCopy.hex, d.frame.found ? d.frame.photoUrl : "", nullptr);
 }
 
 static uint32_t detailSignature(const DetailInfo& d) {
@@ -1194,7 +1164,6 @@ static uint32_t detailSignature(const DetailInfo& d) {
   s = s * 31 + d.live;
   s = s * 31 + (d.haveRoute ? 1 + d.route.found + 2 * d.route.error : 0);
   s = s * 31 + (d.haveFrame ? 1 + d.frame.found + 2 * d.frame.error : 0);
-  s = s * 31 + d.photo;
   return s;
 }
 
@@ -1394,79 +1363,29 @@ static void drawPageData(const Aircraft& a) {
 
 static void drawPageAircraft(const Aircraft& a, const DetailInfo& d) {
   const AirframeInfo* f = d.haveFrame && d.frame.found ? &d.frame : nullptr;
-  const int rx = PH_X + PH_W + 10, rw = SCR_W - rx - 8;
+  const int c1 = 8, c3 = 216, wide = SCR_W - 16;
   char buf[64];
 
-  // Photo
-  if (!photoDrawn || detailClear) {
-    tft.drawRect(PH_X - 1, PH_Y - 1, PH_W + 2, PH_H + 2, C_RING);
-    PhotoState ps = d.photo;
-    if (ps == PHOTO_READY) {
-      netPhoto(a.hex, f ? f->photoUrl : "", drawPhoto);
-      photoDrawn = true;
-    } else {
-      tft.fillRect(PH_X, PH_Y, PH_W, PH_H, C_BG);
-      char msg[32];
-      int code = 0;
-      if (ps == PHOTO_FAILED) netPhoto(a.hex, f ? f->photoUrl : "", nullptr, &code);
-      if (!d.haveFrame || ps == PHOTO_LOADING) strcpy(msg, "Loading photo...");
-      else if (ps == PHOTO_FAILED) {
-        switch (code) {
-          case PHOTO_ERR_LOW_MEMORY: strcpy(msg, "Skipped: low memory"); break;
-          case PHOTO_ERR_NO_MEMORY: strcpy(msg, "Out of memory"); break;
-          case PHOTO_ERR_TOO_BIG: strcpy(msg, "Photo too big"); break;
-          case PHOTO_ERR_CUT_OFF: strcpy(msg, "Download cut off"); break;
-          case PHOTO_ERR_NOT_JPEG: strcpy(msg, "Not a usable JPEG"); break;
-          case PHOTO_ERR_PROGRESSIVE: strcpy(msg, "Format not supported"); break;
-          default: snprintf(msg, sizeof(msg), "Photo failed (%d)", code);
-        }
-      }
-      else strcpy(msg, "No photo on file");
-      tft.setTextDatum(MC_DATUM);
-      tft.setTextColor(C_DIM, C_BG);
-      tft.drawString(msg, PH_X + PH_W / 2, PH_Y + PH_H / 2, 2);
-    }
-  }
+  putText("REGISTRATION", c1, 56, 1, C_DIM, 200);
+  putText(a.reg[0] ? a.reg : "-", c1, 66, 4, TFT_WHITE, 200);
+  field(c3, 56, "ICAO HEX", a.hex, TFT_WHITE, 96);
 
-  // Right column
-  putText("REGISTRATION", rx, PH_Y, 1, C_DIM, rw);
-  putText(a.reg[0] ? a.reg : "-", rx, PH_Y + 10, 4, TFT_WHITE, rw);
-  putText("MANUFACTURER", rx, PH_Y + 38, 1, C_DIM, rw);
-  putText(f && f->maker[0] ? f->maker : "-", rx, PH_Y + 48, 2, TFT_WHITE, rw);
-  putText("MODEL", rx, PH_Y + 70, 1, C_DIM, rw);
-  snprintf(buf, sizeof(buf), "%s", f && f->model[0] ? f->model : a.type[0] ? a.type : "-");
-  putText(buf, rx, PH_Y + 80, 2, C_ACCENT, rw);
-  if (d.photo == PHOTO_READY) {
-    char by[32];
-    netPhoto(a.hex, "", nullptr, nullptr, by, sizeof(by));
-    snprintf(buf, sizeof(buf), "Photo%s%s", by[0] ? ": " : "", by);
-    putText(buf, rx, PH_Y + 98, 1, C_DIM, rw);
-    putText("airport-data.com", rx, PH_Y + 108, 1, C_DIM, rw);
-  } else {
-    putText("", rx, PH_Y + 98, 1, C_DIM, rw);
-    putText("", rx, PH_Y + 108, 1, C_DIM, rw);
-  }
+  const char* maker = f && f->maker[0] ? f->maker
+                    : !d.haveFrame ? "Looking up..."
+                    : d.frame.error ? "Lookup failed, retrying" : "Not in the aircraft database";
+  field(c1, 96, "MANUFACTURER", maker, f ? TFT_WHITE : C_DIM, 200);
+  const char* code = a.type[0] ? a.type : f && f->icaoType[0] ? f->icaoType : "-";
+  field(c3, 96, "TYPE CODE", code, C_ACCENT, 96);
 
-  // Rows under the photo
-  const char* owner = f && f->owner[0] ? f->owner : "-";
-  field(8, 162, "OWNER / OPERATOR", owner, TFT_WHITE, 200);
-  field(216, 162, "COUNTRY", f && f->country[0] ? f->country : "-", TFT_WHITE, 96);
+  field(c1, 128, "MODEL", f && f->model[0] ? f->model : "-", C_ACCENT, wide);
+  field(c1, 160, "OWNER / OPERATOR", f && f->owner[0] ? f->owner : "-", TFT_WHITE, 200);
+  field(c3, 160, "COUNTRY", f && f->country[0] ? f->country : "-", TFT_WHITE, 96);
 
   strlcpy(buf, categoryName(a.category), sizeof(buf));
   if (a.dbFlags & DBF_MILITARY) strlcat(buf, ", military", sizeof(buf));
   if (a.dbFlags & DBF_PIA) strlcat(buf, ", privacy ICAO", sizeof(buf));
   if (a.dbFlags & DBF_LADD) strlcat(buf, ", LADD", sizeof(buf));
-  field(8, 188, "CATEGORY", buf, (a.dbFlags & DBF_MILITARY) ? TFT_ORANGE : TFT_WHITE, 200);
-  field(216, 188, "ICAO HEX", a.hex, TFT_WHITE, 96);
-
-  if (!d.haveFrame) return;
-  if (!f) {
-    tft.setTextDatum(TL_DATUM);
-    char msg[40];
-    if (d.frame.error) snprintf(msg, sizeof(msg), "Lookup failed (%d), retrying", d.frame.code);
-    else strcpy(msg, "Not in the aircraft database");
-    putText(msg, rx, PH_Y + 118, 1, C_DIM, rw);
-  }
+  field(c1, 188, "CATEGORY", buf, (a.dbFlags & DBF_MILITARY) ? TFT_ORANGE : TFT_WHITE, wide);
 }
 
 static void drawDetailBar() {
@@ -1493,17 +1412,13 @@ static void drawDetail() {
   if (detailClear) {
     tft.fillScreen(C_BG);
     drawDetailBar();
-    photoDrawn = false;
   }
   const Aircraft& a = selCopy;
   drawDetailHeader(a, d);
   switch (detailPage) {
     case P_FLIGHT: drawPageFlight(a, d); break;
     case P_DATA: drawPageData(a); break;
-    case P_AIRCRAFT:
-      if (d.photo != PHOTO_READY) photoDrawn = false;  // placeholder may need updating
-      drawPageAircraft(a, d);
-      break;
+    case P_AIRCRAFT: drawPageAircraft(a, d); break;
   }
   detailClear = false;
   detailSig = sig;
@@ -1613,10 +1528,6 @@ void uiBegin() {
   analogSetPinAttenuation(PIN_LDR, ADC_0db);  // the light sensor's voltage is small
   ldrAvg = -1;
   updateBacklight();
-
-  TJpgDec.setJpgScale(1);
-  TJpgDec.setSwapBytes(true);
-  TJpgDec.setCallback(jpegBlock);
 
   touchSpi.begin(XPT2046_CLK, XPT2046_MISO, XPT2046_MOSI, XPT2046_CS);
   ts.begin(touchSpi);

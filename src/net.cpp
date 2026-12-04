@@ -28,28 +28,6 @@ struct Lock {
   ~Lock() { xSemaphoreGive(mtx); }
 };
 
-// A Stream that fills a fixed buffer (used to receive a photo).
-class BufferStream : public Stream {
- public:
-  BufferStream(uint8_t* buf, size_t cap) : buf_(buf), cap_(cap) {}
-  size_t write(uint8_t c) override { return write(&c, 1); }
-  size_t write(const uint8_t* b, size_t n) override {
-    size_t k = n < cap_ - len_ ? n : cap_ - len_;
-    memcpy(buf_ + len_, b, k);
-    len_ += k;
-    return k;
-  }
-  int available() override { return 0; }
-  int read() override { return -1; }
-  int peek() override { return -1; }
-  void flush() override {}
-  size_t length() const { return len_; }
-
- private:
-  uint8_t* buf_;
-  size_t cap_, len_ = 0;
-};
-
 static void setError(const char* msg) {
   Lock l;
   strlcpy(status.error, msg, sizeof(status.error));
@@ -88,8 +66,6 @@ class Request {
   }
   Stream& stream() { return *body; }
   int size() { return http.getSize(); }
-  // Copies the whole body into s using HTTPClient's own block-wise reader.
-  int writeTo(Stream* s) { return http.writeToStream(s); }
   bool connected() { return http.connected(); }
   int retryAfter() { return http.header("Retry-After").toInt(); }
   ~Request() {
@@ -160,7 +136,7 @@ static void doFetch() {
 }
 
 // ---------------------------------------------------------------------------
-// adsbdb.com lookups (route, airframe) and photo download
+// adsbdb.com lookups (route, airframe)
 // ---------------------------------------------------------------------------
 static const uint32_t LOOKUP_RETRY_MS = 30000;
 
@@ -218,121 +194,6 @@ static void lookupAirframe(const char* hex) {
   if (!strcmp(pendingFrame, hex)) pendingFrame[0] = 0;
 }
 
-// One photo is kept at a time (only the open detail page needs it).
-static const size_t PHOTO_MAX = 32 * 1024;
-static const uint32_t PHOTO_MIN_HEAP = 40 * 1024;  // largest free block needed to try
-static struct {
-  char hex[7];
-  uint8_t* data;
-  size_t len;
-  PhotoState state;
-  int code;
-  uint32_t at;
-  char by[32];  // photographer
-} photo = {"", nullptr, 0, PHOTO_NONE, 0, 0, ""};
-static char pendingPhotoHex[7] = "";
-static char pendingPhotoUrl[112] = "";
-
-static void finishPhoto(const char* hex, uint8_t* buf, size_t len, PhotoState state, int code,
-                        const char* by) {
-  Lock l;
-  free(photo.data);
-  strlcpy(photo.hex, hex, sizeof(photo.hex));
-  photo.data = buf;
-  photo.len = buf ? len : 0;
-  photo.state = state;
-  photo.code = code;
-  photo.at = millis();
-  strlcpy(photo.by, by, sizeof(photo.by));
-  if (!strcmp(pendingPhotoHex, hex)) pendingPhotoHex[0] = 0;
-}
-
-// Finds a photo for hex on airport-data.com (falling back to adsbdb's link)
-// and downloads the thumbnail.
-static void downloadPhoto(const char* hex, const char* fallback) {
-  char url[112] = "", by[32] = "";
-  int apiCode;
-  {
-    char api[96];
-    snprintf(api, sizeof(api), "https://airport-data.com/api/ac_thumb.json?m=%s&n=1", hex);
-    Request req;
-    apiCode = req.get(api);
-    if (apiCode == 200 && parsePhotoJson(req.stream(), url, sizeof(url), by, sizeof(by)) < 0) url[0] = 0;
-  }
-  Serial.printf("[photo] %s lookup -> %d %s\n", hex, apiCode, url[0] ? url : "(none)");
-  if (!url[0] && fallback && fallback[0]) {
-    strlcpy(url, fallback, sizeof(url));
-    by[0] = 0;
-  }
-  if (!url[0]) {  // no photo known anywhere (or the lookup failed)
-    bool none = apiCode == 200 || apiCode == 404;
-    finishPhoto(hex, nullptr, 0, none ? PHOTO_NONE : PHOTO_FAILED, apiCode, "");
-    return;
-  }
-
-  uint8_t* buf = nullptr;
-  size_t len = 0;
-  int err = 0;  // why there's no picture: PHOTO_ERR_*
-  Request req;
-  int code = req.get(url);
-  if (code == 200) {
-    int size = req.size();  // -1 if the server didn't say
-    size_t cap = (size > 0 && (size_t)size <= PHOTO_MAX) ? size : PHOTO_MAX;
-    if (size > (int)PHOTO_MAX) err = PHOTO_ERR_TOO_BIG;
-    else if (!(buf = (uint8_t*)malloc(cap))) err = PHOTO_ERR_NO_MEMORY;
-    else {
-      BufferStream out(buf, cap);
-      int r = req.writeTo(&out);
-      len = out.length();
-      // A JPEG starts with FF D8 and ends with FF D9 (allow a few trailing bytes)
-      bool ends = false;
-      for (size_t back = 2; back <= 17 && back <= len && !ends; back++)
-        ends = buf[len - back] == 0xFF && buf[len - back + 1] == 0xD9;
-      // The decoder on the board only handles baseline JPEGs, not progressive ones.
-      bool progressive = false;
-      for (size_t i = 2; i + 4 < len && buf[i] == 0xFF;) {
-        uint8_t m = buf[i + 1];
-        if (m == 0xC2) { progressive = true; break; }
-        if (m == 0xC0 || m == 0xC1 || m == 0xDA) break;  // baseline frame / scan data
-        i += 2 + ((buf[i + 2] << 8) | buf[i + 3]);
-      }
-      if (progressive && ends) {
-        err = PHOTO_ERR_PROGRESSIVE;
-        free(buf);
-        buf = nullptr;
-      } else if (r < 0 || len < 4 || buf[0] != 0xFF || buf[1] != 0xD8 || !ends) {
-        Serial.printf("[photo] bad download: result %d, %u of %d bytes\n", r, (unsigned)len, size);
-        err = r < 0 ? PHOTO_ERR_CUT_OFF : PHOTO_ERR_NOT_JPEG;
-        free(buf);
-        buf = nullptr;
-      }
-    }
-  }
-  Serial.printf("[photo] %s -> %d, %u bytes%s (heap %u, max block %u)\n", hex, code,
-                (unsigned)len, buf ? "" : " failed", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
-  finishPhoto(hex, buf, len, buf ? PHOTO_READY : PHOTO_FAILED, code == 200 && !buf ? err : code, by);
-}
-
-PhotoState netPhoto(const char* hex, const char* url, void (*draw)(const uint8_t*, size_t),
-                    int* errCode, char* credit, size_t creditLen) {
-  if (!url) url = "";
-  Lock l;
-  bool mine = !strcmp(photo.hex, hex);
-  if (errCode) *errCode = mine ? photo.code : 0;
-  if (credit && creditLen) strlcpy(credit, mine ? photo.by : "", creditLen);
-  if (mine) {
-    if (photo.state == PHOTO_READY) {
-      if (draw) draw(photo.data, photo.len);
-      return PHOTO_READY;
-    }
-    if (photo.state == PHOTO_NONE) return PHOTO_NONE;
-    if (photo.state == PHOTO_FAILED && millis() - photo.at < LOOKUP_RETRY_MS) return PHOTO_FAILED;
-  }
-  strlcpy(pendingPhotoHex, hex, sizeof(pendingPhotoHex));
-  strlcpy(pendingPhotoUrl, url, sizeof(pendingPhotoUrl));
-  return PHOTO_LOADING;
-}
-
 bool netGetRoute(const char* cs, RouteInfo& out) {
   if (!ENABLE_ROUTE_LOOKUP || !cs || !cs[0]) return false;
   Lock l;
@@ -380,26 +241,14 @@ static void netTask(void*) {
       doFetch();
     }
 
-    char cs[9], hex[7], phex[7], purl[112];
+    char cs[9], hex[7];
     {
       Lock l;
       strlcpy(cs, pendingRoute, sizeof(cs));
       strlcpy(hex, pendingFrame, sizeof(hex));
-      strlcpy(phex, pendingPhotoHex, sizeof(phex));
-      strlcpy(purl, pendingPhotoUrl, sizeof(purl));
     }
     if (cs[0]) lookupRoute(cs);
     if (hex[0]) lookupAirframe(hex);
-    if (phex[0]) {
-      // A photo is the least important download: if memory is short (another
-      // HTTPS connection needs ~40 KB) skip it rather than risk the main fetch.
-      if (ESP.getMaxAllocHeap() < PHOTO_MIN_HEAP) {
-        Serial.printf("[photo] skipped: largest free block %u bytes\n", ESP.getMaxAllocHeap());
-        finishPhoto(phex, nullptr, 0, PHOTO_FAILED, PHOTO_ERR_LOW_MEMORY, "");
-      } else {
-        downloadPhoto(phex, purl);
-      }
-    }
 
     vTaskDelay(pdMS_TO_TICKS(100));
   }

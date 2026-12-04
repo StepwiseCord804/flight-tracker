@@ -222,7 +222,7 @@ int parseAirframeJson(Stream& s, AirframeInfo& a) {
   JsonDocument filter;
   JsonObject f = filter["response"]["aircraft"].to<JsonObject>();
   for (const char* k : {"manufacturer", "type", "icao_type", "registered_owner",
-                        "registered_owner_country_name", "url_photo_thumbnail"})
+                        "registered_owner_country_name"})
     f[k] = true;
   JsonDocument doc;
   if (deserializeJson(doc, s, DeserializationOption::Filter(filter))) return -1;
@@ -233,23 +233,9 @@ int parseAirframeJson(Stream& s, AirframeInfo& a) {
   copyTrim(a.icaoType, sizeof(a.icaoType), o["icao_type"] | "");
   copyTrim(a.owner, sizeof(a.owner), o["registered_owner"] | "");
   copyTrim(a.country, sizeof(a.country), o["registered_owner_country_name"] | "");
-  copyTrim(a.photoUrl, sizeof(a.photoUrl), o["url_photo_thumbnail"] | "");
   return 1;
 }
 
-int parsePhotoJson(Stream& s, char* url, size_t urlLen, char* by, size_t byLen) {
-  JsonDocument filter;
-  filter["status"] = true;
-  filter["data"][0]["image"] = true;
-  filter["data"][0]["photographer"] = true;
-  JsonDocument doc;
-  if (deserializeJson(doc, s, DeserializationOption::Filter(filter))) return -1;
-  const char* img = doc["data"][0]["image"] | "";
-  if ((doc["status"] | 0) != 200 || !img[0]) return 0;
-  copyTrim(url, urlLen, img);
-  copyTrim(by, byLen, doc["data"][0]["photographer"] | "");
-  return 1;
-}
 
 int parseGeoJson(Stream& s, float& lat, float& lon, char* city, size_t cityLen, int32_t& utcOffsetSec) {
   JsonDocument filter;
