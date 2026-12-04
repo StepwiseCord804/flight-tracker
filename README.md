@@ -346,7 +346,7 @@ raw coordinates. Touch the four corners and put the min/max values into
 ```
 core 0: net task ──HTTP/HTTPS──► API / local receiver
           │   streams JSON one aircraft at a time (ArduinoJson filter),
-          │   keeps the nearest 60, sorts by distance
+          │   keeps the nearest 100 (250 on the keychain), sorts by distance
           ▼
      shared list (mutex)
           ▼

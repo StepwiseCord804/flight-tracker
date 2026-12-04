@@ -217,8 +217,8 @@ static void doFetch() {
     status.kept = work.count;
     status.error[0] = 0;
     status.nextFetchMs = started + refreshMs;
-    Serial.printf("[net] %u aircraft in response, %u kept, %lums\n", seen, work.count,
-                  millis() - started);
+    Serial.printf("[net] %u aircraft in response, %u kept, %lums (JSON workspace peak %u/%u)\n", seen,
+                  work.count, millis() - started, (unsigned)parseArenaPeak(), (unsigned)parseArenaSize());
   } else {
     backoffSec = backoffSec ? min<uint32_t>(backoffSec * 2, 300) : max<uint32_t>(settings.refreshSec, 10);
     if (retryAfter > 0) backoffSec = max<uint32_t>(backoffSec, retryAfter);

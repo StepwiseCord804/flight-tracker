@@ -34,5 +34,9 @@ int parseWifiLocJson(Stream& s, float& lat, float& lon, int32_t& accuracyM);
 // with the route string, 0 if there's none, -1 if unparseable.
 int parseHexdbRoute(Stream& s, char* route, size_t len);
 
+// Most of the aircraft parser's fixed JSON workspace ever used, and its size.
+size_t parseArenaPeak();
+size_t parseArenaSize();
+
 // Copies src into dst, stripping leading/trailing spaces.
 void copyTrim(char* dst, size_t len, const char* src);

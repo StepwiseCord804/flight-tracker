@@ -4,6 +4,64 @@
 
 static const uint32_t READ_TIMEOUT_MS = 8000;
 
+// ---------------------------------------------------------------------------
+// The aircraft parser builds hundreds of small JSON documents per fetch. With
+// the normal allocator that's hundreds of malloc/free pairs while TLS holds
+// ~40 KB, which fragments the heap until a 1 KB pool can't be had ("JSON:
+// NoMemory"). Instead it works in one fixed buffer: the filter first, then
+// each aircraft on top of it, wiped back to the filter before the next one.
+// ---------------------------------------------------------------------------
+class ArenaAllocator : public ArduinoJson::Allocator {
+ public:
+  ArenaAllocator(uint8_t* buf, size_t size) : buf_(buf), size_(size) {}
+
+  void* allocate(size_t n) override {
+    n = round8(n);
+    if (used_ + HDR + n > size_) return nullptr;
+    uint8_t* p = buf_ + used_ + HDR;
+    setSize(p, n);
+    used_ += HDR + n;
+    if (used_ > peak_) peak_ = used_;
+    return p;
+  }
+  void deallocate(void*) override {}  // freed all at once by reset()
+  void* reallocate(void* ptr, size_t n) override {
+    if (!ptr) return allocate(n);
+    uint8_t* p = (uint8_t*)ptr;
+    size_t old = sizeOf(p);
+    n = round8(n);
+    if (p + old == buf_ + used_) {  // the newest block: grow or shrink in place
+      if ((size_t)(p - buf_) + n > size_) return nullptr;
+      used_ = (p - buf_) + n;
+      setSize(p, n);
+      if (used_ > peak_) peak_ = used_;
+      return p;
+    }
+    if (n <= old) return p;
+    void* q = allocate(n);
+    if (q) memcpy(q, p, old);
+    return q;
+  }
+
+  size_t mark() const { return used_; }
+  void reset(size_t to = 0) { used_ = to; }
+  size_t peak() const { return peak_; }
+  size_t size() const { return size_; }
+
+ private:
+  static const size_t HDR = 8;  // keeps blocks 8-byte aligned (doubles)
+  static size_t round8(size_t n) { return (n + 7) & ~(size_t)7; }
+  static size_t sizeOf(uint8_t* p) { uint32_t n; memcpy(&n, p - HDR, 4); return n; }
+  static void setSize(uint8_t* p, size_t n) { uint32_t v = n; memcpy(p - HDR, &v, 4); }
+  uint8_t* buf_;
+  size_t size_, used_ = 0, peak_ = 0;
+};
+
+// ArduinoJson's pools are 1 KB on 32-bit (the ESP32: ~3 KB needed in all) but
+// 4 KB on 64-bit PCs, where the host tests run.
+alignas(8) static uint8_t arenaBuf[sizeof(void*) > 4 ? 20480 : 6144];
+static ArenaAllocator arena(arenaBuf, sizeof(arenaBuf));
+
 // A big answer (hundreds of aircraft) keeps data flowing for seconds; without
 // a pause now and then the network task never lets the idle task run and the
 // task watchdog restarts the ESP32. Sleep 1 ms every 30 ms of work.
@@ -165,7 +223,8 @@ const char* parseAircraftStream(Stream& s, AircraftList& out, float homeLat, flo
   out.count = 0;
   seen = 0;
 
-  JsonDocument filter;
+  arena.reset();
+  JsonDocument filter(&arena);
   for (const char* k : {"hex", "flight", "r", "t", "alt_baro", "alt_geom", "gs", "track",
                         "true_heading", "baro_rate", "geom_rate", "squawk", "emergency",
                         "category", "lat", "lon", "seen_pos", "seen", "nav_altitude_mcp",
@@ -175,7 +234,8 @@ const char* parseAircraftStream(Stream& s, AircraftList& out, float homeLat, flo
 
   if (!seekAircraftArray(s)) return "No aircraft in response";
 
-  JsonDocument doc;
+  JsonDocument doc(&arena);
+  const size_t afterFilter = arena.mark();
   uint32_t nowMs = millis();
   for (;;) {
     breathe();
@@ -183,6 +243,7 @@ const char* parseAircraftStream(Stream& s, AircraftList& out, float homeLat, flo
     if (c < 0) return "Read timeout";
     if (c == ']') break;
     if (c == ',' || isspace(c)) { s.read(); continue; }
+    arena.reset(afterFilter);  // forget the previous aircraft (deserializeJson clears doc)
     DeserializationError e = deserializeJson(doc, s, DeserializationOption::Filter(filter));
     if (e) {
       snprintf(err, sizeof(err), "JSON: %s", e.c_str());
@@ -301,3 +362,6 @@ int parseHexdbRoute(Stream& s, char* route, size_t len) {
   copyTrim(route, len, r);
   return 1;
 }
+
+size_t parseArenaPeak() { return arena.peak(); }
+size_t parseArenaSize() { return arena.size(); }

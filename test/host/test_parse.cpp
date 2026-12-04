@@ -274,6 +274,8 @@ int main(int argc, char** argv) {
     printf("  %u bytes: %s, %u seen, %u kept, %u ms\n", (unsigned)body.size(), e ? e : "ok", seen, list.count,
            millis() - t0);
     CHECK(e == nullptr && seen == 600 && list.count == MAX_AIRCRAFT);
+    printf("  JSON workspace: peak %u of %u bytes (64-bit sizes)\n", (unsigned)parseArenaPeak(),
+           (unsigned)parseArenaSize());
     bool nearest = true;
     for (int i = 0; i < list.count; i++) nearest &= strtol(list.ac[i].hex, nullptr, 16) < MAX_AIRCRAFT;
     CHECK(nearest);
