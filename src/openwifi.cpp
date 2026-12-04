@@ -5,8 +5,11 @@
 #include <WiFi.h>
 #include <HTTPClient.h>
 
-static const uint32_t RELOCATE_MS = 5 * 60 * 1000UL;  // re-check the position this often
-static const uint32_t CHECK_MS = 60 * 1000UL;         // re-check the internet this often
+// How often to re-check things: normal / pocket mode (screen asleep)
+static const uint32_t RELOCATE_MS[2] = {5 * 60 * 1000UL, 10 * 60 * 1000UL};  // position
+static const uint32_t CHECK_MS[2] = {60 * 1000UL, 3 * 60 * 1000UL};          // internet
+static const uint32_t RESCAN_MS[2] = {10 * 1000UL, 60 * 1000UL};             // no open WiFi found
+static volatile bool pocket = false;
 static const uint32_t SKIP_MS = 15 * 60 * 1000UL;     // leave a dud network alone this long
 
 static SemaphoreHandle_t lock;
@@ -83,7 +86,7 @@ static void wifiTask(void*) {
   uint32_t lastCheck = 0, lastLocate = 0;
   for (;;) {
     if (online && WiFi.status() == WL_CONNECTED) {
-      if (millis() - lastCheck > CHECK_MS) {
+      if (millis() - lastCheck > CHECK_MS[pocket]) {
         lastCheck = millis();
         if (!internetWorks()) {
           Serial.println("[openwifi] internet gone, looking again");
@@ -93,7 +96,7 @@ static void wifiTask(void*) {
           continue;
         }
       }
-      if (millis() - lastLocate > RELOCATE_MS) {
+      if (millis() - lastLocate > RELOCATE_MS[pocket]) {
         lastLocate = millis();
         locate();
       }
@@ -118,7 +121,10 @@ static void wifiTask(void*) {
     WiFi.scanDelete();
     if (!m) {
       setStatus("No open WiFi nearby");
-      vTaskDelay(pdMS_TO_TICKS(10000));
+      for (uint32_t t0 = millis(); millis() - t0 < RESCAN_MS[pocket];) {
+        vTaskDelay(pdMS_TO_TICKS(500));
+        if (!pocket && RESCAN_MS[0] < millis() - t0) break;  // woken up: look again sooner
+      }
       continue;
     }
 
@@ -171,3 +177,7 @@ bool openWifiTakeLocation(float& lat, float& lon) {
   return got;
 }
 #endif  // BOARD_AMOLED18
+
+#ifdef BOARD_AMOLED18
+void openWifiSetPocket(bool on) { pocket = on; }
+#endif

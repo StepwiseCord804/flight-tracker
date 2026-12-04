@@ -8,5 +8,7 @@
 void openWifiBegin();
 // Short status for the screen, e.g. "WiFi: CoffeeShop" or "Looking for open WiFi".
 void openWifiStatus(char* buf, size_t len);
+// Pocket mode (screen asleep): check the connection and position less often.
+void openWifiSetPocket(bool on);
 // Returns true (once) when a new position has been found.
 bool openWifiTakeLocation(float& lat, float& lon);

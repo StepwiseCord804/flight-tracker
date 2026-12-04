@@ -14,6 +14,7 @@
 #include "settings.h"
 #include <TFT_eSPI.h>
 #include <WiFi.h>
+#include <esp_wifi.h>
 
 static const int W = AMOLED_W, H = AMOLED_H;
 // The panel has rounded corners: keep text out of them (centred top/bottom
@@ -439,9 +440,21 @@ bool uiIsTouched() {
   return amoledTouch(x, y);
 }
 
+// Pocket mode while the screen sleeps: slower CPU, WiFi dozing between
+// fetches, planes every KEYCHAIN_POCKET_REFRESH_SEC, fewer background checks.
+static void setPocket(bool on) {
+  setCpuFrequencyMhz(on ? 80 : 240);  // 80 MHz is the lowest WiFi works at
+  esp_wifi_set_ps(on ? WIFI_PS_MAX_MODEM : WIFI_PS_MIN_MODEM);
+  settings.refreshSec = on ? KEYCHAIN_POCKET_REFRESH_SEC : DEFAULT_REFRESH_SEC;
+  openWifiSetPocket(on);
+  Serial.printf("[ui] pocket mode %s\n", on ? "on" : "off");
+}
+
 static void wake() {
   lastActivity = millis();
   if (screenOn) return;
+  setPocket(false);
+  netFetchNow();  // fresh planes for the eyes
   amoledSleep(false);
   amoledBrightness(KEYCHAIN_BRIGHTNESS);
   screenOn = true;
@@ -517,9 +530,10 @@ void uiLoop() {
     amoledSleep(true);
     screenOn = false;
     view = V_RADAR;
+    setPocket(true);
   }
   if (!screenOn) {
-    delay(15);  // nothing to draw: idle a little more to save battery
+    delay(60);  // nothing to draw: mostly idle (touch and PWR still checked)
     return;
   }
 

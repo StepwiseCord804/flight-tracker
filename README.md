@@ -85,9 +85,11 @@ carried around:
   ring as it passes.
 - **Battery gauge** at the top: percentage, green/yellow/red, a "+" while
   charging ("USB" if no battery is fitted).
-- **Screen sleeps after 60 s** without a touch to save battery. The tracker
-  keeps running in the dark; the next touch (or the PWR button) just wakes the
-  screen.
+- **Screen sleeps after 60 s** without a touch, and the tracker goes into
+  **pocket mode** to save battery: planes every 60 s instead of 10 s, a slower
+  processor, WiFi dozing between fetches, and fewer background checks. The next
+  touch (or the PWR button) wakes the screen and fetches fresh planes straight
+  away.
 - **Nothing to set up.** It looks for **open WiFi networks** by itself, tries
   the strongest first, checks the network really reaches the internet (skipping
   ones with a login page), and moves on if it stops working. Where it is comes
