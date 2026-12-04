@@ -389,6 +389,7 @@ void webBegin() {
     forgetWifi = true;
     restartAt = millis() + 800;
   });
+  server.on("/favicon.ico", HTTP_GET, []() { server.send(204); });  // browsers ask; we have none
   server.onNotFound([]() {
     server.sendHeader("Location", "/");
     server.send(302, "text/plain", "");

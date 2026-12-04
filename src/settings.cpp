@@ -70,8 +70,8 @@ void settingsSave() {
 
 void settingsBuildUrl(char* buf, size_t len) { settingsBuildUrlFor(settings.source, buf, len); }
 
-void settingsBuildUrlFor(const char* s, char* buf, size_t len) {
-  int r = settings.radiusNm;
+void settingsBuildUrlFor(const char* s, char* buf, size_t len, int radiusNm) {
+  int r = radiusNm > 0 && radiusNm < settings.radiusNm ? radiusNm : settings.radiusNm;
   if (strncmp(s, "http", 4) == 0) {
     strlcpy(buf, s, len);  // local receiver: fetch everything, filter on device
   } else if (strcmp(s, "adsbfi") == 0) {

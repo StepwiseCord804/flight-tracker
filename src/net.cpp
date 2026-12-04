@@ -107,6 +107,39 @@ class Request {
 
 static uint32_t backoffSec = 0;
 
+// Only the MAX_AIRCRAFT nearest planes are kept, so asking for everything in
+// a big radius mostly downloads planes that get thrown away (around Tampa,
+// 150 nm meant ~560 planes and ~7 s per fetch to keep 100). After each fetch
+// the request radius is trimmed to a little beyond the farthest plane kept,
+// and widened again whenever the list comes back short of full.
+static uint16_t fetchRadius = 0;  // 0 = the full radius from the settings
+static float fetchRadiusLat = NAN, fetchRadiusLon = NAN;
+
+static int currentFetchRadius() {
+  if (settings.lat != fetchRadiusLat || settings.lon != fetchRadiusLon) {
+    fetchRadius = 0;  // moved: measure again from the full radius
+    fetchRadiusLat = settings.lat;
+    fetchRadiusLon = settings.lon;
+  }
+  if (fetchRadius == 0 || fetchRadius >= settings.radiusNm) return settings.radiusNm;
+  return fetchRadius;
+}
+
+static void adjustFetchRadius(const AircraftList& l, int asked) {
+  int full = settings.radiusNm;
+  int next;
+  if (l.count >= MAX_AIRCRAFT) {
+    float far = l.ac[l.count - 1].distNm;  // the list is sorted nearest first
+    next = (int)(far * 1.25f) + 5;         // margin for planes flying in
+  } else {
+    next = asked * 3 / 2 + 10;             // list not full: there may be more further out
+  }
+  if (next < 10) next = 10;
+  fetchRadius = next >= full ? 0 : next;
+  if (next < full && next != asked)
+    Serial.printf("[net] next fetch radius %d nm (of %d)\n", next, full);
+}
+
 // Data sources to try, in order: the one in use (the configured one, or a
 // backup while that is resting after a failure), then the others.
 static int8_t backupIdx = -1;      // index into the candidate list while on a backup
@@ -137,12 +170,13 @@ static void describeError(int code, char* msg, size_t len) {
 }
 
 // One attempt against one source. Returns true if the list was parsed.
-static bool fetchFrom(const char* source, int& code, uint16_t& seen, int& retryAfter, char* err, size_t errLen) {
+static bool fetchFrom(const char* source, int radius, int& code, uint16_t& seen, int& retryAfter, char* err,
+                      size_t errLen) {
   char crumbText[28];
   snprintf(crumbText, sizeof(crumbText), "fetching %s", sourceLabel(source));
   diagNet(crumbText);
   char url[200];
-  settingsBuildUrlFor(source, url, sizeof(url));
+  settingsBuildUrlFor(source, url, sizeof(url), radius);
   Serial.printf("[net] GET %s (heap %u, max block %u)\n", url, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   Request req;
   code = req.get(url);
@@ -174,9 +208,10 @@ static void doFetch() {
   int order[3], m = 0;
   if (backupIdx > 0) order[m++] = backupIdx;
   for (int i = 0; i < n; i++) if (i != backupIdx || backupIdx <= 0) order[m++] = i;
+  const int radius = currentFetchRadius();
   for (int k = 0; k < m && !ok; k++) {
     int i = order[k];
-    ok = fetchFrom(cands[i], code, seen, retryAfter, err, sizeof(err));
+    ok = fetchFrom(cands[i], radius, code, seen, retryAfter, err, sizeof(err));
     if (ok) used = i;
     else {
       Serial.printf("[net] %s failed: %s\n", sourceLabel(cands[i]), err);
@@ -189,6 +224,7 @@ static void doFetch() {
     Serial.printf("[net] using backup source %s for %d min\n", sourceLabel(cands[used]), BACKUP_SOURCE_MIN);
   }
   if (ok && used == 0) backupIdx = -1;
+  if (ok && strncmp(cands[used], "http", 4) != 0) adjustFetchRadius(work, radius);
   if (!ok) {
     setError(firstErr);
     Lock l;

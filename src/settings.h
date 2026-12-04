@@ -42,7 +42,7 @@ void settingsSave();
 // Builds the request URL for the configured source into buf.
 void settingsBuildUrl(char* buf, size_t len);
 // Same for any source name (adsblol, adsbfi, airplaneslive or an http URL).
-void settingsBuildUrlFor(const char* source, char* buf, size_t len);
+void settingsBuildUrlFor(const char* source, char* buf, size_t len, int radiusNm = 0);  // 0 = setting
 // Connects to WiFi, starting the captive setup portal if there are no saved
 // credentials (or if forcePortal is true). Never returns without WiFi.
 // onWaiting (optional) is called while retrying a saved network that isn't
