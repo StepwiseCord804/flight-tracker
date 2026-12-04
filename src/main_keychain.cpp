@@ -12,11 +12,44 @@
 #include "core.h"
 #include "ui.h"
 #include "openwifi.h"
+#include "amoled.h"
+#include <esp_sleep.h>
+#include <driver/rtc_io.h>
 
 extern const uint8_t mapdata_start[] asm("_binary_data_mapdata_bin_start");
 extern const uint8_t mapdata_end[] asm("_binary_data_mapdata_bin_end");
 
 static bool located = false;
+
+// Kept in RTC memory through deep sleep, so waking up is quick: the map is
+// shown at once and the last WiFi network is tried before scanning.
+RTC_DATA_ATTR static struct {
+  bool valid;
+  float lat, lon;
+  char ssid[33];
+} rtcState;
+
+void keychainDeepSleep() {
+  rtcState.valid = located;
+  rtcState.lat = settings.lat;
+  rtcState.lon = settings.lon;
+  openWifiCurrent(rtcState.ssid, sizeof(rtcState.ssid));
+  Serial.printf("[keychain] deep sleep (wake by touching the screen), WiFi \"%s\"\n", rtcState.ssid);
+  Serial.flush();
+  amoledPrepareDeepSleep();
+  WiFi.disconnect(true);
+  pinMode(AMOLED_TOUCH_INT_PIN, INPUT_PULLUP);
+  uint32_t t0 = millis();
+  while (digitalRead(AMOLED_TOUCH_INT_PIN) == LOW && millis() - t0 < 2000) {  // still touched?
+    int x, y;
+    amoledTouch(x, y);
+    delay(20);
+  }
+  rtc_gpio_pullup_en((gpio_num_t)AMOLED_TOUCH_INT_PIN);
+  rtc_gpio_pulldown_dis((gpio_num_t)AMOLED_TOUCH_INT_PIN);
+  esp_sleep_enable_ext0_wakeup((gpio_num_t)AMOLED_TOUCH_INT_PIN, 0);
+  esp_deep_sleep_start();
+}
 
 void setup() {
   Serial.begin(115200);
@@ -34,11 +67,21 @@ void setup() {
   settings.alerts = 0;
   settings.zoomIdx = 255;
 
+  bool woke = esp_sleep_get_wakeup_cause() == ESP_SLEEP_WAKEUP_EXT0 && rtcState.valid;
   uiBegin();
-  uiSplash("Flight Tracker", "Looking for open WiFi...");
+  uiSplash("Flight Tracker", woke ? "Waking up..." : "Looking for open WiFi...");
 
   netSetPaused(true);  // until we know where we are
-  openWifiBegin();
+  if (woke) {
+    // Show the map where we were straight away; WiFi positioning corrects it
+    settings.lat = rtcState.lat;
+    settings.lon = rtcState.lon;
+    uiMapReady(mapBegin(mapdata_start, mapdata_end - mapdata_start, settings.lat, settings.lon,
+                        settings.radiusNm));
+    located = true;
+    netSetPaused(false);
+  }
+  openWifiBegin(woke && rtcState.ssid[0] ? rtcState.ssid : nullptr);
   netBegin();
 }
 

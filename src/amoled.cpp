@@ -136,6 +136,24 @@ bool amoledTouch(int& x, int& y) {
   return true;
 }
 
+static void touchWrite(uint8_t reg, uint8_t v) {
+  Wire.beginTransmission(touchAddr);
+  Wire.write(reg);
+  Wire.write(v);
+  Wire.endTransmission();
+}
+
+void amoledPrepareDeepSleep() {
+  if (touchAddr == TOUCH_V1) {
+    touchWrite(0xA4, 0x00);  // FT3168: interrupt line held low while touched
+    touchWrite(0xA5, 0x01);  // "monitor" mode: low power, wakes on touch
+  } else if (touchAddr == TOUCH_V2) {
+    touchWrite(0xED, 200);   // CST816: interrupt pulse 20 ms (long enough to wake on)
+    touchWrite(0xFA, 0x60);  // interrupt on touch / change
+    touchWrite(0xFE, 0x00);  // allow its own low-power sleep (still wakes on touch)
+  }
+}
+
 int amoledBegin() {
   Wire.begin(PIN_SDA, PIN_SCL, 400000);
   if (i2cPresent(EXPANDER_ADDR)) expanderPower();

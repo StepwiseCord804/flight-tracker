@@ -5,7 +5,10 @@
 // makes outgoing connections; nothing listens for incoming ones.
 #include <Arduino.h>
 
-void openWifiBegin();
+// tryFirst: a network to try before scanning (e.g. the one used before a deep sleep)
+void openWifiBegin(const char* tryFirst = nullptr);
+// Name of the network in use ("" if none)
+void openWifiCurrent(char* ssid, size_t len);
 // Short status for the screen, e.g. "WiFi: CoffeeShop" or "Looking for open WiFi".
 void openWifiStatus(char* buf, size_t len);
 // Pocket mode (screen asleep): check the connection and position less often.

@@ -16,5 +16,9 @@ int amoledBegin();
 void amoledPush(const uint16_t* pixels, int x, int y, int w, int h);
 void amoledBrightness(uint8_t level);  // 0-255
 void amoledSleep(bool sleep);          // panel off (low power) / back on
+// Before deep sleep: touch chip to low power with its interrupt line (GPIO 21)
+// pulled low by a touch, so a touch can wake the board.
+static const int AMOLED_TOUCH_INT_PIN = 21;
+void amoledPrepareDeepSleep();
 // Current touch position in screen pixels. Returns false if not touched.
 bool amoledTouch(int& x, int& y);

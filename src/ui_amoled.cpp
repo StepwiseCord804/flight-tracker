@@ -434,6 +434,8 @@ static uint32_t listSince = 0;
 static bool touchDown = false;
 static uint32_t lastActivity = 0;
 static bool screenOn = true;
+static uint32_t screenOffAt = 0;
+void keychainDeepSleep();  // main_keychain.cpp
 
 bool uiIsTouched() {
   int x, y;
@@ -529,9 +531,12 @@ void uiLoop() {
   if (screenOn && millis() - lastActivity > KEYCHAIN_SCREEN_OFF_SEC * 1000UL) {
     amoledSleep(true);
     screenOn = false;
+    screenOffAt = millis();
     view = V_RADAR;
     setPocket(true);
   }
+  // Long in the pocket: deep sleep until the screen is touched
+  if (!screenOn && millis() - screenOffAt > KEYCHAIN_DEEP_SLEEP_MIN * 60000UL) keychainDeepSleep();
   if (!screenOn) {
     delay(60);  // nothing to draw: mostly idle (touch and PWR still checked)
     return;

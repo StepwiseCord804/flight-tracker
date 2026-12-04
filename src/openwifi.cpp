@@ -10,6 +10,7 @@ static const uint32_t RELOCATE_MS[2] = {5 * 60 * 1000UL, 10 * 60 * 1000UL};  // 
 static const uint32_t CHECK_MS[2] = {60 * 1000UL, 3 * 60 * 1000UL};          // internet
 static const uint32_t RESCAN_MS[2] = {10 * 1000UL, 60 * 1000UL};             // no open WiFi found
 static volatile bool pocket = false;
+static char preferred[33] = "";  // network that worked before a deep sleep: try it first
 static const uint32_t SKIP_MS = 15 * 60 * 1000UL;     // leave a dud network alone this long
 
 static SemaphoreHandle_t lock;
@@ -104,6 +105,26 @@ static void wifiTask(void*) {
       continue;
     }
 
+    // Straight back to the network that worked before (after a deep sleep)
+    if (preferred[0]) {
+      setStatus("Trying %s", preferred);
+      WiFi.begin(preferred);
+      uint32_t t0 = millis();
+      while (WiFi.status() != WL_CONNECTED && millis() - t0 < 8000) vTaskDelay(pdMS_TO_TICKS(100));
+      bool ok = WiFi.status() == WL_CONNECTED && internetWorks();
+      if (ok) {
+        online = true;
+        lastCheck = lastLocate = millis();
+        setStatus("WiFi: %s", preferred);
+        Serial.printf("[openwifi] back on \"%s\"\n", preferred);
+        preferred[0] = 0;
+        locate();
+        continue;
+      }
+      preferred[0] = 0;
+      WiFi.disconnect();
+    }
+
     // Not online: find open networks, strongest first
     online = false;
     setStatus("Looking for open WiFi");
@@ -151,7 +172,8 @@ static void wifiTask(void*) {
   }
 }
 
-void openWifiBegin() {
+void openWifiBegin(const char* tryFirst) {
+  if (tryFirst) strlcpy(preferred, tryFirst, sizeof(preferred));
   lock = xSemaphoreCreateMutex();
   WiFi.mode(WIFI_STA);  // client only: no access point, nothing to connect to
   WiFi.setAutoReconnect(false);
@@ -180,4 +202,9 @@ bool openWifiTakeLocation(float& lat, float& lon) {
 
 #ifdef BOARD_AMOLED18
 void openWifiSetPocket(bool on) { pocket = on; }
+
+void openWifiCurrent(char* ssid, size_t len) {
+  if (WiFi.status() == WL_CONNECTED) strlcpy(ssid, WiFi.SSID().c_str(), len);
+  else if (len) ssid[0] = 0;
+}
 #endif

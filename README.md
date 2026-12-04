@@ -90,6 +90,11 @@ carried around:
   processor, WiFi dozing between fetches, and fewer background checks. The next
   touch (or the PWR button) wakes the screen and fetches fresh planes straight
   away.
+- **Deep sleep after 15 minutes** in pocket mode: everything switches off
+  (standby well under 1 mA, so days rather than hours). **Touch the screen to
+  wake it**; it restarts, shows the map where it was at once and tries the last
+  WiFi network first, so planes appear within a few seconds. A long press of
+  PWR (off/on) also always works.
 - **Nothing to set up.** It looks for **open WiFi networks** by itself, tries
   the strongest first, checks the network really reaches the internet (skipping
   ones with a login page), and moves on if it stops working. Where it is comes
