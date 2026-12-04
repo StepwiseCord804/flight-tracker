@@ -142,6 +142,43 @@ static void drawMap() {
   }
 }
 
+// Sweep: one turn every SWEEP_SECONDS. Each plane is brightest just after the
+// sweep passes it, with a ring that grows and fades ("ping").
+static const uint32_t SWEEP_MS = SWEEP_SECONDS * 1000UL;
+static const float PING_DEG = 40;  // how long the ring lasts, in degrees of sweep
+
+static float sweepDeg() { return (millis() % SWEEP_MS) * 360.0f / SWEEP_MS; }
+
+// Degrees the sweep has moved past screen point x,y (0 = just now).
+static float sincePass(int x, int y, float sweep) {
+  float brg = atan2f(x - RCX, RCY - y) * geo::RAD2DEG;
+  return fmodf(sweep - brg + 720.0f, 360.0f);
+}
+
+static float glowFor(float since) {
+  float d = 1.0f - since / 360.0f;
+  return 0.55f + 0.45f * d * d * d;
+}
+
+static void drawPing(int x, int y, float since, uint16_t col, float size) {
+  if (since >= PING_DEG) return;
+  float f = since / PING_DEG;  // 0 -> 1
+  int r = (int)(size * (6 + 16 * f));
+  uint16_t c = scale565(col, 1.0f - f);
+  cv.drawCircle(x, y, r, c);
+  cv.drawCircle(x, y, r + 1, c);
+}
+
+static void drawSweep(float sweep) {
+  float a = sweep * geo::DEG2RAD, s = sinf(a), c = -cosf(a);
+  uint16_t col = rgb565(40, 200, 90);
+  int ex = RCX + s * RR, ey = RCY + c * RR;
+  cv.drawLine(RCX, RCY, ex, ey, col);
+  // second line one pixel across so it reads on the dense AMOLED
+  int ox = fabsf(c) > fabsf(s) ? 1 : 0, oy = 1 - ox;
+  cv.drawLine(RCX + ox, RCY + oy, ex + ox, ey + oy, scale565(col, 0.6f));
+}
+
 static void drawPlane(int x, int y, float trk, uint16_t col, float scale) {
   if (isnan(trk)) {
     cv.fillCircle(x, y, 4 * scale, col);
@@ -196,6 +233,7 @@ static void drawRadar() {
   putText(buf, W / 2, 34, 1, C_DIM, 280, TC_DATUM);
 
   drawMap();
+  const float sweep = sweepDeg();
 
   // Rings, crosshair, range labels
   for (int i = 1; i <= 3; i++) cv.drawCircle(RCX, RCY, RR * i / 3, i == 3 ? 0x0360 : C_RING);
@@ -213,6 +251,8 @@ static void drawRadar() {
   cv.setTextDatum(MC_DATUM);
   cv.drawString("N", RCX, RCY - RR + 10, 2);
 
+  drawSweep(sweep);
+
   if (!mapReady && WiFi.status() == WL_CONNECTED) {
     cv.setTextColor(C_DIM);
     cv.drawString("Finding where you are...", RCX, RCY + 40, 2);
@@ -225,7 +265,11 @@ static void drawRadar() {
     float lat, lon;
     currentPos(list.ac[i], lat, lon);
     on[i] = toScreen(lat, lon, sx[i], sy[i]);
-    if (on[i] && slotOf(list.ac[i].hex) < 0) cv.fillCircle(sx[i], sy[i], 3, C_DIM);
+    if (on[i] && slotOf(list.ac[i].hex) < 0) {
+      float since = sincePass(sx[i], sy[i], sweep);
+      drawPing(sx[i], sy[i], since, C_DIM, 0.6f);
+      cv.fillCircle(sx[i], sy[i], 3, scale565(COL_LIGHTGREY, glowFor(since) * 0.6f));
+    }
   }
   for (int i = list.count - 1; i >= 0; i--) {
     int s = slotOf(list.ac[i].hex);
@@ -253,7 +297,9 @@ static void drawRadar() {
       float len = (a.gs / 60.0f) * RR / rangeNm(), tr = a.track * geo::DEG2RAD;
       if (len > 3) cv.drawLine(sx[i], sy[i], sx[i] + sinf(tr) * len, sy[i] - cosf(tr) * len, scale565(c, 0.5f));
     }
-    drawPlane(sx[i], sy[i], a.track, c, 1.0f);
+    float since = sincePass(sx[i], sy[i], sweep);
+    drawPing(sx[i], sy[i], since, c, 1.0f);
+    drawPlane(sx[i], sy[i], a.track, scale565(c, glowFor(since)), 1.0f);
     cv.setTextDatum(TL_DATUM);
     cv.setTextColor(c);
     cv.drawString(a.label(), sx[i] + 10, sy[i] - 18, 2);
