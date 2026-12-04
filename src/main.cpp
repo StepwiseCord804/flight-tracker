@@ -105,5 +105,5 @@ void setup() {
 void loop() {
   uiLoop();
   webLoop();
-  delay(5);
+  delay(1);  // let the idle task run; longer costs radar frames
 }

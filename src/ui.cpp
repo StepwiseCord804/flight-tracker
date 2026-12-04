@@ -176,7 +176,14 @@ struct Blip {
   bool on;
   float sinceSweep;  // degrees the sweep has moved past this plane
   uint8_t kind;      // AlertKind: notable aircraft get a coloured marker
+  uint16_t col;      // altitude colour
+  bool vec;          // has a speed vector ...
+  int16_t vx, vy;    // ... ending here
 };
+
+// Where the time goes when drawing the radar (microseconds, summed over a
+// report period): the serial monitor shows it every 30 s.
+static uint32_t tPrep, tBase, tMap, tTrails, tPlanes, tPush;
 static Blip blips[MAX_AIRCRAFT];
 static int16_t trailX[MAX_AIRCRAFT][TRAIL_N], trailY[MAX_AIRCRAFT][TRAIL_N];
 static bool trailOn[MAX_AIRCRAFT][TRAIL_N];
@@ -317,9 +324,24 @@ static void drawAlertBanner(TFT_eSprite& s, int oy) {
   s.drawString(l2, 8, 19 - oy, 1);
 }
 
+// Bezel ticks every 10 degrees (inner and outer end, relative to the centre)
+struct Tick { int16_t x0, y0, x1, y1; };
+static Tick ticks[36];
+static bool ticksReady = false;
+static void prepareTicks() {
+  for (int i = 0; i < 36; i++) {
+    float a = i * 10 * geo::DEG2RAD;
+    int len = (i % 3 == 0) ? 5 : 2;
+    ticks[i] = {(int16_t)(sinf(a) * (RR - len)), (int16_t)(-cosf(a) * (RR - len)), (int16_t)(sinf(a) * RR),
+                (int16_t)(-cosf(a) * RR)};
+  }
+  ticksReady = true;
+}
+
 static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
   const int cy = RCY - oy;  // radar centre in strip coordinates
   char buf[16];
+  uint32_t t0 = micros();
   s.fillSprite(C_BG);
 
   // Sweep: a sharp line, optionally with a fading wedge behind it.
@@ -339,18 +361,17 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
     drawSmoothLine(s, RCX, cy, RCX + sinf(a) * RR, cy - cosf(a) * RR, 1.7f, tft.color565(40, 200, 90));
   }
 
+  uint32_t t1 = micros();
   if (mapReady && settings.showMap) drawMapStrip(s, oy);
+  uint32_t t2 = micros();
 
   // Range rings, crosshair, bezel ticks
   for (int i = 1; i <= 3; i++) s.drawCircle(RCX, cy, RR * i / 3, i == 3 ? 0x0360 : C_RING);
   s.drawFastHLine(RCX - RR, cy, RR * 2, C_RING);
   s.drawFastVLine(RCX, cy - RR, RR * 2, C_RING);
-  for (int d = 0; d < 360; d += 10) {
-    float a = d * geo::DEG2RAD;
-    int len = (d % 30 == 0) ? 5 : 2;
-    int y0 = cy - cosf(a) * (RR - len), y1 = cy - cosf(a) * RR;
-    if (inStrip(y0, y1)) s.drawLine(RCX + sinf(a) * (RR - len), y0, RCX + sinf(a) * RR, y1, 0x0360);
-  }
+  if (!ticksReady) prepareTicks();
+  for (const Tick& t : ticks)
+    if (inStrip(cy + t.y0, cy + t.y1)) s.drawLine(RCX + t.x0, cy + t.y0, RCX + t.x1, cy + t.y1, 0x0360);
   s.setTextColor(C_RING_TXT);
   s.setTextDatum(TL_DATUM);
   for (int i = 1; i <= 3; i++) {
@@ -366,12 +387,14 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
   s.drawString("E", RADAR - 5, cy, 1);
   s.drawString("W", 5, cy, 1);
 
+  uint32_t t3 = micros();
+
   // Trails (oldest point dimmest), ending at the plane's current position
   for (int i = 0; PLANE_TRAILS && i < list.count; i++) {
     const Blip& b = blips[i];
     int n = trailOf[i] >= 0 ? trails[trailOf[i]].n : 0;
     if (!b.on || n == 0) continue;
-    uint16_t col = altColor(list.ac[i]);
+    uint16_t col = b.col;
     for (int k = 0; k < n; k++) {
       int x1 = trailX[i][k], y1 = trailY[i][k];
       int x2 = k + 1 < n ? trailX[i][k + 1] : b.x;
@@ -383,23 +406,18 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
     }
   }
 
+  uint32_t t4 = micros();
+
   // Aircraft, far-to-near so the closest are on top
   for (int i = list.count - 1; i >= 0; i--) {
     const Blip& b = blips[i];
     if (!b.on) continue;
     const Aircraft& a = list.ac[i];
     int x = b.x, y = b.y - oy;
-    uint16_t col = altColor(a);
+    uint16_t col = b.col;
 
     // 1-minute speed vector
-    if (!isnan(a.gs) && !isnan(a.track) && !a.onGround) {
-      float len = (a.gs / 60.0f) * RR / rangeNm();
-      if (len > 2) {
-        float t = a.track * geo::DEG2RAD;
-        int ex = x + sinf(t) * len, ey = y - cosf(t) * len;
-        if (inStrip(y, ey)) s.drawLine(x, y, ex, ey, scale565(col, 0.45f));
-      }
-    }
+    if (b.vec && inStrip(y, b.vy - oy)) s.drawLine(x, y, b.vx, b.vy - oy, scale565(col, 0.45f));
     if (y < -24 || y > STRIP_H + 24) continue;  // nothing else reaches this strip
 
     // Phosphor effect: brightest just after the sweep passes, with a ping ring.
@@ -446,11 +464,17 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
   }
 
   drawAlertBanner(s, oy);
+  uint32_t t5 = micros();
+  tBase += (t1 - t0) + (t3 - t2);
+  tMap += t2 - t1;
+  tTrails += t4 - t3;
+  tPlanes += t5 - t4;
 }
 
 static void drawRadarStrips() {
   diagUi("drawing radar");
   const uint32_t frameStart = millis();
+  const uint32_t prepStart = micros();
   FrameState f;
   f.sweepDeg = (millis() % SWEEP_MS) * 360.0f / SWEEP_MS;
   f.blink = (millis() / 400) & 1;
@@ -468,6 +492,18 @@ static void drawRadarStrips() {
     float brg = atan2f(x - RCX, RCY - y) * geo::RAD2DEG;
     b.sinceSweep = fmodf(f.sweepDeg - brg + 720.0f, 360.0f);
     b.kind = notableKind(list.ac[i]);
+    const Aircraft& a = list.ac[i];
+    b.col = altColor(a);
+    b.vec = false;
+    if (b.on && !isnan(a.gs) && !isnan(a.track) && !a.onGround) {  // 1-minute speed vector
+      float len = (a.gs / 60.0f) * RR / rangeNm();
+      if (len > 2) {
+        float t = a.track * geo::DEG2RAD;
+        b.vec = true;
+        b.vx = b.x + (int)(sinf(t) * len);
+        b.vy = b.y - (int)(cosf(t) * len);
+      }
+    }
     if (trailOf[i] >= 0) {
       const Trail& t = trails[trailOf[i]];
       for (int k = 0; k < t.n; k++) {
@@ -478,18 +514,23 @@ static void drawRadarStrips() {
     }
   }
   f.labels = visible <= 25;
+  tPrep += micros() - prepStart;
 
   if (dmaOk) tft.startWrite();
   for (int n = 0; n < STRIPS; n++) {
     // Strip n-1 may still be going out by DMA from the other buffer.
     TFT_eSprite& sp = *strips[n & 1];
     drawStrip(sp, n * STRIP_H, f);
+    uint32_t w = micros();  // waiting for the previous strip to finish going out
     if (dmaOk) tft.pushImageDMA(0, n * STRIP_H, RADAR, STRIP_H, (uint16_t*)sp.getPointer());
     else sp.pushSprite(0, n * STRIP_H);
+    tPush += micros() - w;
   }
   if (dmaOk) {
+    uint32_t w = micros();
     tft.dmaWait();
     tft.endWrite();
+    tPush += micros() - w;
   }
 
   // Frame rate report on the serial monitor every 30 s
@@ -500,10 +541,15 @@ static void drawRadarStrips() {
   statBusy += took;
   if (took > statWorst) statWorst = took;
   if (millis() - statFrom >= 30000) {
-    Serial.printf("[ui] radar %.1f fps, frame %lu ms average, %lu ms slowest\n",
-                  statFrames * 1000.0f / (millis() - statFrom), statBusy / statFrames, statWorst);
+    const uint32_t k = statFrames * 100;  // microseconds per frame -> tenths of ms
+    Serial.printf("[ui] radar %.1f fps, frame %lu ms average, %lu ms slowest "
+                  "with %d aircraft; per frame in 0.1 ms: prep %lu, map %lu, rings %lu, trails %lu, planes %lu, "
+                  "screen wait %lu\n",
+                  statFrames * 1000.0f / (millis() - statFrom), statBusy / statFrames, statWorst, (int)list.count,
+                  tPrep / k, tMap / k, tBase / k, tTrails / k, tPlanes / k, tPush / k);
     statFrom = millis();
     statFrames = statBusy = statWorst = 0;
+    tPrep = tBase = tMap = tTrails = tPlanes = tPush = 0;
   }
 }
 
