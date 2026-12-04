@@ -237,6 +237,7 @@ static const uint32_t LOOKUP_RETRY_MS = 30000;
 // flight), also asks hexdb.io and picks whichever leg fits best.
 static void lookupRoute(const char* cs, float lat, float lon, float trk) {
   diagNet("route lookup (adsbdb)");
+  uint32_t t0 = millis();
   RouteInfo r;
   memset(&r, 0, sizeof(r));
   strlcpy(r.key, cs, sizeof(r.key));
@@ -302,9 +303,10 @@ static void lookupRoute(const char* cs, float lat, float lon, float trk) {
     r.found = false;
     r.error = err1 && (err2 || !fits);
   }
-  Serial.printf("[route] %s -> %s %s-%s via %s%s (heap %u)\n", cs, r.found ? "found" : "none",
+  Serial.printf("[route] %s -> %s %s-%s via %s%s in %lu ms (heap %u)\n", cs, r.found ? "found" : "none",
                 r.found ? r.from.code : "", r.found ? r.to.code : "", r.via,
-                r.found && !r.plausible ? ", DOESN'T FIT the plane's path" : "", ESP.getFreeHeap());
+                r.found && !r.plausible ? ", DOESN'T FIT the plane's path" : "", millis() - t0,
+                ESP.getFreeHeap());
   r.done = true;
   r.at = millis();
   Lock l;
@@ -320,6 +322,7 @@ static void lookupRoute(const char* cs, float lat, float lon, float trk) {
 
 static void lookupAirframe(const char* hex) {
   diagNet("aircraft lookup");
+  uint32_t t0 = millis();
   AirframeInfo a;
   memset(&a, 0, sizeof(a));
   strlcpy(a.hex, hex, sizeof(a.hex));
@@ -336,8 +339,9 @@ static void lookupAirframe(const char* hex) {
     a.error = true;
   }
   a.code = code;
-  Serial.printf("[aircraft] %s -> %d%s (heap %u, max block %u)\n", hex, code,
-                a.found ? "" : a.error ? " error" : " unknown", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+  Serial.printf("[aircraft] %s -> %d%s in %lu ms (heap %u, max block %u)\n", hex, code,
+                a.found ? "" : a.error ? " error" : " unknown", millis() - t0, ESP.getFreeHeap(),
+                ESP.getMaxAllocHeap());
   a.done = true;
   a.at = millis();
   Lock l;
@@ -463,25 +467,35 @@ static void netTask(void*) {
 
     uint32_t next;
     { Lock l; next = status.nextFetchMs; }
-    if (fetchNow || (int32_t)(millis() - next) >= 0) {
-      fetchNow = false;
-      doFetch();
-    }
+    int32_t late = (int32_t)(millis() - next);
+    bool fetchDue = fetchNow || late >= 0;
 
+    // Lookups go first: someone is looking at the screen, waiting for them.
+    // Newest request first - that's the plane on screen now. (A fetch more
+    // than 15 s overdue still goes first, so lookups can't stall the radar.)
     char cs[9] = "", hex[7];
     float pLat = NAN, pLon = NAN, pTrk = NAN;
     {
       Lock l;
       if (routeQueueN) {
-        strlcpy(cs, routeQueue[0].cs, sizeof(cs));
-        pLat = routeQueue[0].lat;
-        pLon = routeQueue[0].lon;
-        pTrk = routeQueue[0].trk;
+        const RouteReq& r = routeQueue[routeQueueN - 1];
+        strlcpy(cs, r.cs, sizeof(cs));
+        pLat = r.lat;
+        pLon = r.lon;
+        pTrk = r.trk;
       }
       strlcpy(hex, pendingFrame, sizeof(hex));
     }
-    if (cs[0]) lookupRoute(cs, pLat, pLon, pTrk);
-    if (hex[0]) lookupAirframe(hex);
+    if ((cs[0] || hex[0]) && !(fetchDue && late > 15000)) {
+      if (cs[0]) lookupRoute(cs, pLat, pLon, pTrk);
+      if (hex[0]) lookupAirframe(hex);
+      continue;  // more waiting? those before the fetch too
+    }
+
+    if (fetchDue) {
+      fetchNow = false;
+      doFetch();
+    }
 
     diagNet("idle");
     vTaskDelay(pdMS_TO_TICKS(100));
