@@ -128,6 +128,9 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   snprintf(buf, sizeof(buf), "%u KB free<br><small>largest block %u KB, lowest %u KB</small>",
            ESP.getFreeHeap() / 1024, ESP.getMaxAllocHeap() / 1024, ESP.getMinFreeHeap() / 1024);
   b += "<tr><td>Memory</td><td>" + String(buf) + "</td></tr>";
+  snprintf(buf, sizeof(buf), "network %u bytes, screen %u bytes", netStackFree(),
+           uxTaskGetStackHighWaterMark(nullptr));
+  b += "<tr><td>Stack headroom</td><td>" + String(buf) + "</td></tr>";
   MapStats ms = mapStats();
   snprintf(buf, sizeof(buf), "%u airports, %u runways, %u coast pieces", ms.airports, ms.runways, ms.chunks);
   b += "<tr><td>Map</td><td>" + String(buf) + "</td></tr>";

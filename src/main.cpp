@@ -13,12 +13,19 @@
 extern const uint8_t mapdata_start[] asm("_binary_data_mapdata_bin_start");
 extern const uint8_t mapdata_end[] asm("_binary_data_mapdata_bin_end");
 
+static void logMem(const char* stage) {
+  Serial.printf("[mem] %-12s free %6u  largest block %6u  lowest %6u\n", stage, ESP.getFreeHeap(),
+                ESP.getMaxAllocHeap(), ESP.getMinFreeHeap());
+}
+
 void setup() {
   Serial.begin(115200);
   Serial.println("\n[boot] CYD Flight Tracker");
 
   settingsLoad();
+  logMem("boot");
   uiBegin();
+  logMem("display");
 
   // Hold the screen during boot (or long-press later) to open the setup portal.
   bool portal = settingsTakePortalRequest();
@@ -33,6 +40,7 @@ void setup() {
 
   uiSplash("Flight Tracker", "Connecting to WiFi...");
   settingsConnectWifi(portal, uiShowPortal);
+  logMem("wifi");
 
   if (!settings.locSet) {
     uiSplash("Finding your location", "from your internet connection...");
@@ -63,9 +71,11 @@ void setup() {
                 WiFi.localIP().toString().c_str(), settings.lat, settings.lon,
                 settings.radiusNm, settings.source);
   webBegin();
+  logMem("web");
   delay(3000);
 
   netBegin();
+  logMem("running");
 }
 
 void loop() {

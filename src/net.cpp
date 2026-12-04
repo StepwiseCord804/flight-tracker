@@ -196,6 +196,7 @@ static void lookupAirframe(const char* hex) {
 
 // One photo is kept at a time (only the open detail page needs it).
 static const size_t PHOTO_MAX = 32 * 1024;
+static const uint32_t PHOTO_MIN_HEAP = 40 * 1024;  // largest free block needed to try
 static struct {
   char hex[7];
   uint8_t* data;
@@ -358,7 +359,16 @@ static void netTask(void*) {
     }
     if (cs[0]) lookupRoute(cs);
     if (hex[0]) lookupAirframe(hex);
-    if (phex[0]) downloadPhoto(phex, purl);
+    if (phex[0]) {
+      // A photo is the least important download: if memory is short (another
+      // HTTPS connection needs ~40 KB) skip it rather than risk the main fetch.
+      if (ESP.getMaxAllocHeap() < PHOTO_MIN_HEAP) {
+        Serial.printf("[photo] skipped: largest free block %u bytes\n", ESP.getMaxAllocHeap());
+        finishPhoto(phex, nullptr, 0, PHOTO_FAILED, -2, "");  // -2 = low memory
+      } else {
+        downloadPhoto(phex, purl);
+      }
+    }
 
     vTaskDelay(pdMS_TO_TICKS(100));
   }
@@ -391,11 +401,18 @@ bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen) {
   return false;
 }
 
+static TaskHandle_t netTaskHandle = nullptr;
+static const uint32_t NET_STACK = 16384;
+
+uint32_t netStackFree() {
+  return netTaskHandle ? uxTaskGetStackHighWaterMark(netTaskHandle) : 0;
+}
+
 void netBegin() {
   mtx = xSemaphoreCreateMutex();
   status.nextFetchMs = millis();
   // TLS needs a generous stack.
-  xTaskCreatePinnedToCore(netTask, "net", 16384, nullptr, 1, nullptr, 0);
+  xTaskCreatePinnedToCore(netTask, "net", NET_STACK, nullptr, 1, &netTaskHandle, 0);
 }
 
 bool netGetAircraft(AircraftList& out) {

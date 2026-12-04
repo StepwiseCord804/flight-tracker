@@ -53,6 +53,8 @@ struct AirframeInfo {
 enum PhotoState : uint8_t { PHOTO_NONE, PHOTO_LOADING, PHOTO_READY, PHOTO_FAILED };
 
 void netBegin();
+// Smallest amount of the network task's stack that has stayed unused (bytes).
+uint32_t netStackFree();
 
 // Approximate location of this internet connection (IP geolocation via
 // ipapi.co, falling back to ipwho.is). Usually within a few miles.

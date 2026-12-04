@@ -1342,6 +1342,7 @@ static void drawPageAircraft(const Aircraft& a, const DetailInfo& d) {
       int code = 0;
       if (ps == PHOTO_FAILED) netPhoto(a.hex, f ? f->photoUrl : "", nullptr, &code);
       if (!d.haveFrame || ps == PHOTO_LOADING) strcpy(msg, "Loading photo...");
+      else if (ps == PHOTO_FAILED && code == -2) strcpy(msg, "Skipped: low memory");
       else if (ps == PHOTO_FAILED) snprintf(msg, sizeof(msg), "Photo failed (%d)", code);
       else strcpy(msg, "No photo on file");
       tft.setTextDatum(MC_DATUM);
