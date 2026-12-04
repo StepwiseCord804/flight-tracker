@@ -5,6 +5,7 @@
 #include "web.h"
 #include "map.h"
 #include "core.h"
+#include "diag.h"
 #include <SPI.h>
 #include <WiFi.h>
 #include <TFT_eSPI.h>
@@ -33,7 +34,9 @@ static const uint16_t C_HOME = TFT_WHITE;
 
 static TFT_eSPI tft;
 static SPIClass touchSpi(VSPI);
-static XPT2046_Touchscreen ts(XPT2046_CS, XPT2046_IRQ);
+// No interrupt pin: GPIO36 gets false interrupts while the ADC/WiFi are
+// active (ESP32 errata 3.11), so the touch controller is polled instead.
+static XPT2046_Touchscreen ts(XPT2046_CS);
 
 enum View { V_RADAR, V_LIST, V_DETAIL };
 static View view = V_RADAR;
@@ -403,6 +406,7 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
 }
 
 static void drawRadarStrips() {
+  diagUi("drawing radar");
   FrameState f;
   f.sweepDeg = (millis() % SWEEP_MS) * 360.0f / SWEEP_MS;
   f.blink = (millis() / 400) & 1;
@@ -672,6 +676,7 @@ static void radarTap(int x, int y) {
 static const int LIST_Y = 34, ROW_H = 20;
 
 static void drawListRows() {
+  diagUi("drawing list");
   for (int r = 0; r < LIST_ROWS; r++) {
     int i = listScroll + r, y = LIST_Y + r * ROW_H;
     uint16_t bg = (r & 1) ? 0x0861 : C_BG;
@@ -1055,6 +1060,7 @@ static void drawDetailBar() {
 }
 
 static void drawDetail() {
+  diagUi("drawing details");
   DetailInfo d;
   gatherDetail(d);
   uint32_t sig = detailSignature(d);
@@ -1110,11 +1116,24 @@ static void detailTap(int x, int y) {
 // Touch
 // ---------------------------------------------------------------------------
 static bool readTouch(int& x, int& y) {
+  static uint32_t lastPoll = 0;
+  static bool lastResult = false;
+  static int lastX = 0, lastY = 0;
+  if (millis() - lastPoll < 25) {  // polling over SPI: ~40 times a second is plenty
+    x = lastX;
+    y = lastY;
+    return lastResult;
+  }
+  lastPoll = millis();
+  lastResult = false;
   if (!ts.touched()) return false;
   TS_Point p = ts.getPoint();
   if (p.z < 300) return false;
   x = constrain(map(p.x, TOUCH_X_MIN, TOUCH_X_MAX, 0, SCR_W - 1), 0, SCR_W - 1);
   y = constrain(map(p.y, TOUCH_Y_MIN, TOUCH_Y_MAX, 0, SCR_H - 1), 0, SCR_H - 1);
+  lastX = x;
+  lastY = y;
+  lastResult = true;
   Serial.printf("[touch] raw %d,%d z=%d -> %d,%d\n", p.x, p.y, p.z, x, y);
   return true;
 }

@@ -4,6 +4,7 @@
 #include "settings.h"
 #include "ui.h"
 #include "map.h"
+#include "diag.h"
 #include <ESPmDNS.h>
 #include <WebServer.h>
 #include <WiFi.h>
@@ -146,6 +147,11 @@ static void handleRoot(const char* message = nullptr, bool error = false,
       errs += "<br><small>last: " + esc(st.lastFetchError) + ", " +
               String((millis() - st.lastFetchErrorMs) / 60000) + " min ago</small>";
     b += "<tr><td>Data errors since start</td><td>" + errs + "</td></tr>";
+    if (settingsStartUnexpected()) {
+      char prev[96];
+      diagPrevious(prev, sizeof(prev));
+      if (prev[0]) b += "<tr><td>Before it restarted</td><td><small>" + esc(prev) + "</small></td></tr>";
+    }
     b += "<tr><td>This start</td><td>" + esc(settingsStartReason()) + "<br><small>" +
          String(settingsUnexpectedRestarts()) +
          " unexpected restarts so far (crash / power dip / froze)</small></td></tr>";
@@ -393,6 +399,11 @@ void webBegin() {
 }
 
 void webLoop() {
+  static uint32_t lastTick = 0;
+  if (millis() - lastTick >= 1000) {  // uptime for the breadcrumbs
+    lastTick = millis();
+    diagTick();
+  }
   server.handleClient();
   if (restartAt && (int32_t)(millis() - restartAt) >= 0) {
     if (forgetWifi) WiFi.disconnect(true, true);  // erase saved credentials

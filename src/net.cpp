@@ -4,6 +4,7 @@
 #include "bodystream.h"
 #include "route.h"
 #include "map.h"
+#include "diag.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -136,12 +137,16 @@ static void describeError(int code, char* msg, size_t len) {
 
 // One attempt against one source. Returns true if the list was parsed.
 static bool fetchFrom(const char* source, int& code, uint16_t& seen, int& retryAfter, char* err, size_t errLen) {
+  char crumbText[28];
+  snprintf(crumbText, sizeof(crumbText), "fetching %s", sourceLabel(source));
+  diagNet(crumbText);
   char url[200];
   settingsBuildUrlFor(source, url, sizeof(url));
   Serial.printf("[net] GET %s (heap %u, max block %u)\n", url, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   Request req;
   code = req.get(url);
   if (code == 200) {
+    diagNet("reading aircraft");
     const char* e = parseAircraftStream(req.stream(), work, settings.lat, settings.lon,
                                         settings.radiusNm, seen);
     if (!e) return true;
@@ -230,6 +235,7 @@ static const uint32_t LOOKUP_RETRY_MS = 30000;
 // is and where it's heading (stale callsign, or a later leg of a multi-stop
 // flight), also asks hexdb.io and picks whichever leg fits best.
 static void lookupRoute(const char* cs, float lat, float lon, float trk) {
+  diagNet("route lookup (adsbdb)");
   RouteInfo r;
   memset(&r, 0, sizeof(r));
   strlcpy(r.key, cs, sizeof(r.key));
@@ -259,6 +265,7 @@ static void lookupRoute(const char* cs, float lat, float lon, float trk) {
   if (!known && n) fits = true;  // nothing to check against
 
   if (!fits) {
+    diagNet("route lookup (hexdb)");
     snprintf(url, sizeof(url), "https://hexdb.io/api/v1/route/icao/%s", cs);
     Request req;
     int code = req.get(url);
@@ -311,6 +318,7 @@ static void lookupRoute(const char* cs, float lat, float lon, float trk) {
 }
 
 static void lookupAirframe(const char* hex) {
+  diagNet("aircraft lookup");
   AirframeInfo a;
   memset(&a, 0, sizeof(a));
   strlcpy(a.hex, hex, sizeof(a.hex));
@@ -474,6 +482,7 @@ static void netTask(void*) {
     if (cs[0]) lookupRoute(cs, pLat, pLon, pTrk);
     if (hex[0]) lookupAirframe(hex);
 
+    diagNet("idle");
     vTaskDelay(pdMS_TO_TICKS(100));
   }
 }

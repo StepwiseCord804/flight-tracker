@@ -1,5 +1,6 @@
 #include "settings.h"
 #include "config.h"
+#include "diag.h"
 #include <Preferences.h>
 #include <WiFi.h>
 #ifndef BOARD_AMOLED18
@@ -349,9 +350,9 @@ void settingsNoteBoot() {
     case ESP_RST_POWERON: text = "power on / plugged in"; break;
     case ESP_RST_SW: text = why.length() ? why.c_str() : "software restart"; break;
     case ESP_RST_PANIC: text = "crash"; startUnexpected = true; break;
-    case ESP_RST_INT_WDT:
-    case ESP_RST_TASK_WDT:
-    case ESP_RST_WDT: text = "froze (watchdog)"; startUnexpected = true; break;
+    case ESP_RST_INT_WDT: text = "froze (interrupt watchdog)"; startUnexpected = true; break;
+    case ESP_RST_TASK_WDT: text = "froze (task watchdog)"; startUnexpected = true; break;
+    case ESP_RST_WDT: text = "froze (system watchdog)"; startUnexpected = true; break;
     case ESP_RST_BROWNOUT: text = "power dip (brownout)"; startUnexpected = true; break;
     case ESP_RST_DEEPSLEEP: text = "woke from sleep"; break;
     case ESP_RST_EXT: text = "reset button"; break;
@@ -362,6 +363,11 @@ void settingsNoteBoot() {
   prefs.end();
   Serial.printf("[boot] started because: %s (unexpected restarts so far: %lu)\n", startReason,
                 (unsigned long)unexpectedCount);
+  if (startUnexpected) {
+    char prev[96];
+    diagPrevious(prev, sizeof(prev));
+    Serial.printf("[boot] before that: %s\n", prev[0] ? prev : "(no record)");
+  }
 }
 
 const char* settingsStartReason() { return startReason; }
