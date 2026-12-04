@@ -2,3 +2,4 @@
 .vscode/
 *.bin
 !firmware/*.bin
+!data/mapdata.bin

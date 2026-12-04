@@ -26,6 +26,15 @@ Layout of the main screen:
   and flight level, with a 1-minute speed vector and a trail of where they've
   been. A rotating sweep line lights each plane up as it passes.
   Drawn in full 16-bit colour and sent to the screen by DMA for smooth motion.
+- **Map** – coastlines, airports and runways drawn under the radar, built into the
+  firmware (no download needed). Airport codes for big airports; smaller ones appear
+  when you zoom in to 20 nm or closer.
+- **Alerts** – a banner on the radar (tap it to open the plane) and a coloured LED
+  flash when a plane is about to pass **overhead** (green), or for **emergencies**
+  (red), **military** aircraft (blue), **rare types** such as the A380 or 747
+  (purple) and **helicopters** (yellow). Military, rare and helicopter traffic also
+  get a coloured box on the radar. All of it is set up on the settings page.
+- **Automatic brightness** – uses the light sensor on the front of the board.
 - **Smooth motion** – positions are dead-reckoned between fetches, so planes glide
   instead of jumping every refresh.
 - **List view** – nearest flights sorted by distance: callsign, type, altitude,
@@ -36,8 +45,8 @@ Layout of the main screen:
     squawk, registration and model.
   - **Data**: airspeed, true airspeed, Mach, GPS altitude, autopilot altitude,
     heading and modes, wind, outside temperature, data source, signal, last heard.
-  - **Aircraft**: a photo, manufacturer, model, owner, country, category and
-    military flag.
+  - **Aircraft**: a photo (with the photographer's name), manufacturer, model,
+    owner, country, category and military flag.
 - **Emergencies** – squawk 7500/7600/7700 aircraft blink red.
 - **Phone-based setup** – WiFi, radius and data source are set from a captive
   portal; your location is detected automatically (or enter exact coordinates).
@@ -162,9 +171,17 @@ out as the same 8 digits as the setup WiFi. Tapping `FLIGHTS` shows both, so if
 you forget the password just look at the tracker. You can change it on the page.
 (The login travels unencrypted over your home WiFi, as is normal for home devices.)
 
-From there you can change your location, radius, refresh interval, brightness and
-data source (saving restarts the tracker), see whether data is coming in, restart
-it, change the password, or forget the WiFi network to run setup again.
+From there you can:
+
+- change your location, radius, refresh interval and data source (saving restarts
+  the tracker);
+- choose which **alerts** you want, how close "overhead" is, and your own list of
+  rare aircraft types;
+- turn the map on or off and set the brightness (or automatic);
+- **calibrate the light sensor**: press "It's bright now" in daylight and "It's
+  dark now" in a dark room (or with a finger over the sensor);
+- see whether data is coming in, free memory, restart, change the password, or
+  forget the WiFi network to run setup again.
 
 You can still reach the setup network directly: **touch and hold the screen while
 it boots**, or **press and hold anywhere for 5 seconds** while it's running.
@@ -185,8 +202,13 @@ refresh.
 
 Routes, airline names and aircraft models come from
 [adsbdb.com](https://www.adsbdb.com), and photos from
-[airport-data.com](https://www.airport-data.com). They are only looked up for the
-aircraft you open in the detail view.
+[airport-data.com](https://www.airport-data.com) (credited to the photographer on
+screen). They are only looked up for the aircraft you open in the detail view.
+
+The map uses [Natural Earth](https://www.naturalearthdata.com) coastlines and
+[OurAirports](https://ourairports.com/data/) airports and runways, both public
+domain. To refresh them run `python3 tools/build_mapdata.py` (needs
+`pip install pyshp`).
 
 ## Using it
 
@@ -195,7 +217,8 @@ aircraft you open in the detail view.
 | Radar | a plane | open its details |
 | Radar | `+` / `-` | zoom in / out (remembered) |
 | Radar | `LIST` | list view |
-| Radar | `BRIGHT` | cycle backlight brightness |
+| Radar | `AUTO` / `%` button | brightness: automatic → 100% → 60% → 30% → 10% |
+| Radar | the alert banner | open that plane |
 | Radar | `FLIGHTS` (top of side panel) | show the settings page address and login |
 | List | a row | open its details |
 | List | `UP` / `DOWN` | page through the list |
@@ -232,6 +255,8 @@ core 1: UI loop ──► radar in 4 × 240×60 16-bit strips, double-buffered
 - `src/ui.cpp` – radar (16-bit strips + DMA), list and detail screens, touch
 - `src/settings.cpp` – WiFiManager portal and saved preferences
 - `src/web.cpp` – settings page on the home network
+- `src/map.cpp` – reads the map from flash (`data/mapdata.bin`), keeps only small
+  index lists of what's near you in RAM
 - `src/bodystream.h` – decodes chunked HTTP/1.1 responses for the parser
 - `test/host/` – parser unit tests that run on a PC (`test/host/run.sh`)
 

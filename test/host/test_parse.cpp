@@ -199,6 +199,14 @@ int main(int argc, char** argv) {
     CHECK(a.maker[0] && a.model[0] && a.owner[0]);
     CHECK(strncmp(a.photoUrl, "https://", 8) == 0);
     printf("  aircraft: %s / %s / %s / %s / %s\n", a.maker, a.model, a.icaoType, a.owner, a.country);
+
+    char url[112], by[32];
+    StringStream ps(slurp("data/airportdata_photo.json"), true);
+    CHECK(parsePhotoJson(ps, url, sizeof(url), by, sizeof(by)) == 1);
+    CHECK(strncmp(url, "https://airport-data.com/images/", 32) == 0 && by[0]);
+    printf("  photo: %s by %s\n", url, by);
+    StringStream pn(slurp("data/airportdata_none.json"), false);
+    CHECK(parsePhotoJson(pn, url, sizeof(url), by, sizeof(by)) == 0);
   }
 
   // Optional: real captured responses passed on the command line.

@@ -32,7 +32,29 @@
 #define STALE_AFTER_SEC      60     // drop aircraft whose position is older
 #define ENABLE_ROUTE_LOOKUP  true   // origin/destination via api.adsbdb.com
 #define LED_STATUS           true   // RGB LED: red = error, blue blink = fetch
-#define DEFAULT_BRIGHTNESS   200    // 0-255
+#define DEFAULT_BRIGHTNESS   0      // 0 = automatic (light sensor), else 1-255
+#define SHOW_MAP_DEFAULT     true   // coastlines, airports and runways on the radar
+
+// Automatic brightness from the light sensor (LDR) on the front of the board.
+// The two readings below are only starting values: calibrate on the settings
+// page ("It's bright now" / "It's dark now"). Either may be the larger one.
+#define PIN_LDR              34
+#define LDR_DEFAULT_BRIGHT   40     // sensor reading in daylight
+#define LDR_DEFAULT_DARK     900    // sensor reading in a dark room
+#define AUTO_BRIGHT_MIN      10     // backlight level in the dark (0-255)
+#define AUTO_BRIGHT_MAX      255    // backlight level in bright light
+
+// Alerts (all can be changed on the settings page)
+#define DEFAULT_OVERHEAD_NM      2      // "overhead" = passes within this distance
+#define DEFAULT_OVERHEAD_MAX_FT  15000  // ... and below this altitude
+#define ALERT_LOOKAHEAD_SEC      120    // warn this long before it passes
+#define ALERT_SHOW_SEC           20     // banner time for notable-aircraft alerts
+#define ALERT_REPEAT_MIN         30     // don't repeat an alert for the same plane
+#define DEFAULT_RARE_TYPES \
+  "A388,B748,B744,B742,A124,AN22,A3ST,A337,BLCF,B74S,C5M,IL76,MD11,DC10,A400,B52,CONC,DC3,DC6,SPIT,P51,VC10,L101"
+// Types counted as helicopters (besides ADS-B category A7)
+#define HELI_TYPES \
+  "EC20,EC30,EC35,EC45,EC55,EC75,AS32,AS50,AS55,AS65,H160,R22,R44,R66,B06,B407,B412,B429,B505,S76,S92,A109,A119,A139,A169,A189,BK17,NH90,H60,UH60,CH47,H47,MD52,MD60,EXPL,AS3B"
 
 // Zoom levels (nautical miles) for the radar. Levels larger than the fetch
 // radius are skipped automatically.

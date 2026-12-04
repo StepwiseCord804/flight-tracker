@@ -236,3 +236,17 @@ int parseAirframeJson(Stream& s, AirframeInfo& a) {
   copyTrim(a.photoUrl, sizeof(a.photoUrl), o["url_photo_thumbnail"] | "");
   return 1;
 }
+
+int parsePhotoJson(Stream& s, char* url, size_t urlLen, char* by, size_t byLen) {
+  JsonDocument filter;
+  filter["status"] = true;
+  filter["data"][0]["image"] = true;
+  filter["data"][0]["photographer"] = true;
+  JsonDocument doc;
+  if (deserializeJson(doc, s, DeserializationOption::Filter(filter))) return -1;
+  const char* img = doc["data"][0]["image"] | "";
+  if ((doc["status"] | 0) != 200 || !img[0]) return 0;
+  copyTrim(url, urlLen, img);
+  copyTrim(by, byLen, doc["data"][0]["photographer"] | "");
+  return 1;
+}

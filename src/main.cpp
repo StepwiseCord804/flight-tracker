@@ -7,6 +7,11 @@
 #include "net.h"
 #include "ui.h"
 #include "web.h"
+#include "map.h"
+
+// data/mapdata.bin, embedded in flash by platformio.ini (board_build.embed_files)
+extern const uint8_t mapdata_start[] asm("_binary_data_mapdata_bin_start");
+extern const uint8_t mapdata_end[] asm("_binary_data_mapdata_bin_end");
 
 void setup() {
   Serial.begin(115200);
@@ -40,6 +45,13 @@ void setup() {
       Serial.println("[geo] lookup failed, using last known location");
     }
   }
+
+  bool mapOk = mapBegin(mapdata_start, mapdata_end - mapdata_start, settings.lat, settings.lon,
+                        settings.radiusNm);
+  uiMapReady(mapOk);
+  MapStats ms = mapStats();
+  Serial.printf("[map] %s: %u coastline pieces, %u airports, %u runways\n", mapOk ? "ok" : "missing",
+                ms.chunks, ms.airports, ms.runways);
 
   char url[48], where[48];
   snprintf(url, sizeof(url), "Settings: http://%s", WiFi.localIP().toString().c_str());

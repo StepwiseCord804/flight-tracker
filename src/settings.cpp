@@ -21,8 +21,16 @@ void settingsLoad() {
   settings.brightness = prefs.getUChar("bright", DEFAULT_BRIGHTNESS);
   settings.zoomIdx = prefs.getUChar("zoom", 255);
   String src = prefs.getString("source", DEFAULT_SOURCE);
+  settings.showMap = prefs.getBool("map", SHOW_MAP_DEFAULT);
+  settings.ldrBright = prefs.getUShort("ldrb", LDR_DEFAULT_BRIGHT);
+  settings.ldrDark = prefs.getUShort("ldrd", LDR_DEFAULT_DARK);
+  settings.alerts = prefs.getUChar("alerts", DEFAULT_ALERTS);
+  settings.overheadNm = prefs.getUChar("ohnm", DEFAULT_OVERHEAD_NM);
+  settings.overheadMaxFt = prefs.getUShort("ohft", DEFAULT_OVERHEAD_MAX_FT);
+  String rare = prefs.getString("rare", DEFAULT_RARE_TYPES);
   prefs.end();
   strlcpy(settings.source, src.c_str(), sizeof(settings.source));
+  strlcpy(settings.rareTypes, rare.c_str(), sizeof(settings.rareTypes));
 
   if (settings.radiusNm < 1) settings.radiusNm = 1;
   if (settings.radiusNm > 250) settings.radiusNm = 250;
@@ -39,6 +47,13 @@ void settingsSave() {
   prefs.putUChar("bright", settings.brightness);
   prefs.putUChar("zoom", settings.zoomIdx);
   prefs.putString("source", settings.source);
+  prefs.putBool("map", settings.showMap);
+  prefs.putUShort("ldrb", settings.ldrBright);
+  prefs.putUShort("ldrd", settings.ldrDark);
+  prefs.putUChar("alerts", settings.alerts);
+  prefs.putUChar("ohnm", settings.overheadNm);
+  prefs.putUShort("ohft", settings.overheadMaxFt);
+  prefs.putString("rare", settings.rareTypes);
   prefs.end();
 }
 
@@ -151,6 +166,33 @@ const char* settingsApply(const char* lat, const char* lon, const char* radius,
   settings.refreshSec = (uint16_t)rf;
   settings.brightness = (uint8_t)br;
   strlcpy(settings.source, src, sizeof(settings.source));
+  settingsSave();
+  return nullptr;
+}
+
+const char* settingsApplyAlerts(uint8_t alerts, const char* overheadNm, const char* overheadMaxFt,
+                                const char* rareTypes, bool showMap, const char* brightness) {
+  double nm, ft, br = settings.brightness;
+  if (!parseNum(overheadNm, 1, 20, nm)) return "Overhead distance must be 1 to 20 nm";
+  if (!parseNum(overheadMaxFt, 1000, 45000, ft)) return "Overhead altitude must be 1000 to 45000 ft";
+  if (brightness && !parseNum(brightness, 0, 255, br)) return "Brightness must be 0 (auto) to 255";
+  // Normalise the type list: upper case, comma separated, no spaces
+  char types[sizeof(settings.rareTypes)];
+  size_t n = 0;
+  for (const char* p = rareTypes ? rareTypes : ""; *p && n + 1 < sizeof(types); p++) {
+    char c = toupper((uint8_t)*p);
+    if (isalnum((uint8_t)c)) types[n++] = c;
+    else if ((c == ',' || c == ' ' || c == ';' || c == '\n') && n && types[n - 1] != ',') types[n++] = ',';
+  }
+  while (n && types[n - 1] == ',') n--;
+  types[n] = 0;
+
+  settings.alerts = alerts;
+  settings.overheadNm = (uint8_t)nm;
+  settings.overheadMaxFt = (uint16_t)ft;
+  strlcpy(settings.rareTypes, types, sizeof(settings.rareTypes));
+  settings.showMap = showMap;
+  settings.brightness = (uint8_t)br;
   settingsSave();
   return nullptr;
 }

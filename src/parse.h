@@ -20,5 +20,8 @@ struct AirframeInfo;
 int parseRouteJson(Stream& s, RouteInfo& out);
 int parseAirframeJson(Stream& s, AirframeInfo& out);
 
+// airport-data.com photo lookup (api/ac_thumb.json). Same return values.
+int parsePhotoJson(Stream& s, char* url, size_t urlLen, char* by, size_t byLen);
+
 // Copies src into dst, stripping leading/trailing spaces.
 void copyTrim(char* dst, size_t len, const char* src);

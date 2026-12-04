@@ -8,10 +8,25 @@ struct Settings {
   char locCity[32];    // place name from automatic detection (not saved)
   uint16_t radiusNm;
   uint16_t refreshSec;
-  uint8_t brightness;
+  uint8_t brightness;  // 0 = automatic
   uint8_t zoomIdx;
   char source[128];
+
+  // Display
+  bool showMap;
+  uint16_t ldrBright, ldrDark;  // light sensor calibration
+
+  // Alerts
+  uint8_t alerts;               // ALERT_* bits
+  uint8_t overheadNm;
+  uint16_t overheadMaxFt;
+  char rareTypes[160];          // comma separated ICAO type codes
 };
+
+enum : uint8_t {
+  ALERT_OVERHEAD = 1, ALERT_EMERGENCY = 2, ALERT_MILITARY = 4, ALERT_RARE = 8, ALERT_HELI = 16
+};
+#define DEFAULT_ALERTS (ALERT_OVERHEAD | ALERT_EMERGENCY | ALERT_MILITARY | ALERT_RARE)
 
 extern Settings settings;
 
@@ -28,6 +43,11 @@ void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char* apName))
 // success, otherwise a message saying what is wrong. brightness may be null.
 const char* settingsApply(const char* lat, const char* lon, const char* radius,
                           const char* refresh, const char* source, const char* brightness);
+
+// Alerts & display form on the settings page. Applied immediately (no restart).
+// Returns nullptr on success, otherwise what is wrong.
+const char* settingsApplyAlerts(uint8_t alerts, const char* overheadNm, const char* overheadMaxFt,
+                                const char* rareTypes, bool showMap, const char* brightness);
 
 // Login for the settings web page: user "admin", password defaults to the
 // setup WiFi password until changed on the page.

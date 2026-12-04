@@ -203,11 +203,48 @@ static struct {
   PhotoState state;
   int code;
   uint32_t at;
-} photo = {"", nullptr, 0, PHOTO_NONE, 0, 0};
+  char by[32];  // photographer
+} photo = {"", nullptr, 0, PHOTO_NONE, 0, 0, ""};
 static char pendingPhotoHex[7] = "";
 static char pendingPhotoUrl[112] = "";
 
-static void downloadPhoto(const char* hex, const char* url) {
+static void finishPhoto(const char* hex, uint8_t* buf, size_t len, PhotoState state, int code,
+                        const char* by) {
+  Lock l;
+  free(photo.data);
+  strlcpy(photo.hex, hex, sizeof(photo.hex));
+  photo.data = buf;
+  photo.len = buf ? len : 0;
+  photo.state = state;
+  photo.code = code;
+  photo.at = millis();
+  strlcpy(photo.by, by, sizeof(photo.by));
+  if (!strcmp(pendingPhotoHex, hex)) pendingPhotoHex[0] = 0;
+}
+
+// Finds a photo for hex on airport-data.com (falling back to adsbdb's link)
+// and downloads the thumbnail.
+static void downloadPhoto(const char* hex, const char* fallback) {
+  char url[112] = "", by[32] = "";
+  int apiCode;
+  {
+    char api[96];
+    snprintf(api, sizeof(api), "https://airport-data.com/api/ac_thumb.json?m=%s&n=1", hex);
+    Request req;
+    apiCode = req.get(api);
+    if (apiCode == 200 && parsePhotoJson(req.stream(), url, sizeof(url), by, sizeof(by)) < 0) url[0] = 0;
+  }
+  Serial.printf("[photo] %s lookup -> %d %s\n", hex, apiCode, url[0] ? url : "(none)");
+  if (!url[0] && fallback && fallback[0]) {
+    strlcpy(url, fallback, sizeof(url));
+    by[0] = 0;
+  }
+  if (!url[0]) {  // no photo known anywhere (or the lookup failed)
+    bool none = apiCode == 200 || apiCode == 404;
+    finishPhoto(hex, nullptr, 0, none ? PHOTO_NONE : PHOTO_FAILED, apiCode, "");
+    return;
+  }
+
   uint8_t* buf = nullptr;
   size_t len = 0;
   Request req;
@@ -240,27 +277,23 @@ static void downloadPhoto(const char* hex, const char* url) {
   }
   Serial.printf("[photo] %s -> %d, %u bytes%s (heap %u, max block %u)\n", hex, code,
                 (unsigned)len, buf ? "" : " failed", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
-  Lock l;
-  free(photo.data);
-  strlcpy(photo.hex, hex, sizeof(photo.hex));
-  photo.data = buf;
-  photo.len = buf ? len : 0;
-  photo.state = buf ? PHOTO_READY : PHOTO_FAILED;
-  photo.code = code == 200 && !buf ? 0 : code;  // 0 = downloaded but not a usable JPEG
-  photo.at = millis();
-  if (!strcmp(pendingPhotoHex, hex)) pendingPhotoHex[0] = 0;
+  // code 0 = downloaded but not a usable JPEG
+  finishPhoto(hex, buf, len, buf ? PHOTO_READY : PHOTO_FAILED, code == 200 && !buf ? 0 : code, by);
 }
 
 PhotoState netPhoto(const char* hex, const char* url, void (*draw)(const uint8_t*, size_t),
-                    int* errCode) {
-  if (!url || !url[0]) return PHOTO_NONE;
+                    int* errCode, char* credit, size_t creditLen) {
+  if (!url) url = "";
   Lock l;
-  if (errCode) *errCode = !strcmp(photo.hex, hex) ? photo.code : 0;
-  if (!strcmp(photo.hex, hex)) {
+  bool mine = !strcmp(photo.hex, hex);
+  if (errCode) *errCode = mine ? photo.code : 0;
+  if (credit && creditLen) strlcpy(credit, mine ? photo.by : "", creditLen);
+  if (mine) {
     if (photo.state == PHOTO_READY) {
       if (draw) draw(photo.data, photo.len);
       return PHOTO_READY;
     }
+    if (photo.state == PHOTO_NONE) return PHOTO_NONE;
     if (photo.state == PHOTO_FAILED && millis() - photo.at < LOOKUP_RETRY_MS) return PHOTO_FAILED;
   }
   strlcpy(pendingPhotoHex, hex, sizeof(pendingPhotoHex));

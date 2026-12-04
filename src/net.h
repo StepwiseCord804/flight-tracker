@@ -69,7 +69,10 @@ void netFetchNow();
 // lookup the first time and return the cached result once done.
 bool netGetRoute(const char* callsign, RouteInfo& out);
 bool netGetAirframe(const char* hex, AirframeInfo& out);
-// Aircraft photo (JPEG thumbnail). Queues the download if needed; once it's
-// ready, calls draw(jpeg, len) while the data is guaranteed to stay valid.
-PhotoState netPhoto(const char* hex, const char* url, void (*draw)(const uint8_t*, size_t),
-                    int* errCode = nullptr);
+// Aircraft photo (JPEG thumbnail), looked up on airport-data.com by hex, with
+// fallbackUrl (adsbdb's link, may be empty) if it has none. Queues the work
+// if needed; once ready, calls draw(jpeg, len) while the data stays valid.
+// credit receives the photographer's name, if known.
+PhotoState netPhoto(const char* hex, const char* fallbackUrl,
+                    void (*draw)(const uint8_t*, size_t), int* errCode = nullptr,
+                    char* credit = nullptr, size_t creditLen = 0);

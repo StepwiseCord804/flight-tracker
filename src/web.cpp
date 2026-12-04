@@ -2,6 +2,8 @@
 #include "config.h"
 #include "net.h"
 #include "settings.h"
+#include "ui.h"
+#include "map.h"
 #include <ESPmDNS.h>
 #include <WebServer.h>
 #include <WiFi.h>
@@ -53,14 +55,33 @@ button.alt{background:#2b3540}button.danger{background:#5a1d1d}
 .msg{padding:10px 12px;border-radius:8px;margin-bottom:12px}.ok{background:#12391f}.err{background:#4a1515}
 table{width:100%;font-size:14px;border-collapse:collapse}td{padding:4px 0}td+td{text-align:right;color:#fff}
 a{color:#3dd6f5}
+label.chk{display:flex;align-items:center;gap:10px;color:#e6e6e6;font-size:15px;margin:10px 0}
+label.chk input{width:22px;height:22px;margin:0}
+textarea{width:100%;box-sizing:border-box;padding:10px;font-size:14px;border-radius:7px;
+border:1px solid #2b3540;background:#0b0f14;color:#fff;font-family:monospace}
+.two{display:flex;gap:10px}.two form{flex:1}
 </style></head><body><main><h1>&#9992; Flight Tracker</h1>
 )";
 
+// Pages are sent in pieces (chunked) so a big page never needs a big buffer.
+static void pageBegin() {
+  server.setContentLength(CONTENT_LENGTH_UNKNOWN);
+  server.send(200, "text/html; charset=utf-8", "");
+  server.sendContent(FPSTR(HEAD));
+}
+static void pagePart(String& part) {  // sends and empties part
+  if (part.length()) server.sendContent(part);
+  part = "";
+}
+static void pageEnd() {
+  server.sendContent(F("</main></body></html>"));
+  server.sendContent("");  // end of chunked response
+}
 static void sendPage(const String& body) {
-  String page = FPSTR(HEAD);
-  page += body;
-  page += F("</main></body></html>");
-  server.send(200, "text/html; charset=utf-8", page);
+  pageBegin();
+  String b = body;
+  pagePart(b);
+  pageEnd();
 }
 
 static String opt(const char* value, const char* label, const char* current) {
@@ -77,8 +98,9 @@ static String opt(const char* value, const char* label, const char* current) {
 static void handleRoot(const char* message = nullptr, bool error = false,
                        const char* formSource = nullptr) {
   NetStatus st = netGetStatus();
+  pageBegin();
   String b;
-  b.reserve(5000);
+  b.reserve(1200);
   if (message) {
     b += error ? "<div class='msg err'>" : "<div class='msg ok'>";
     b += esc(message);
@@ -103,7 +125,14 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   snprintf(buf, sizeof(buf), "%lud %luh %lum", millis() / 86400000UL, (millis() / 3600000UL) % 24,
            (millis() / 60000UL) % 60);
   b += "<tr><td>Running for</td><td>" + String(buf) + "</td></tr>";
+  snprintf(buf, sizeof(buf), "%u KB free<br><small>largest block %u KB, lowest %u KB</small>",
+           ESP.getFreeHeap() / 1024, ESP.getMaxAllocHeap() / 1024, ESP.getMinFreeHeap() / 1024);
+  b += "<tr><td>Memory</td><td>" + String(buf) + "</td></tr>";
+  MapStats ms = mapStats();
+  snprintf(buf, sizeof(buf), "%u airports, %u runways, %u coast pieces", ms.airports, ms.runways, ms.chunks);
+  b += "<tr><td>Map</td><td>" + String(buf) + "</td></tr>";
   b += F("</table></div>");
+  pagePart(b);
 
   // Settings form
   const char* src = formSource ? formSource : settings.source;
@@ -124,15 +153,6 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   b += "<input name='radius' type='number' min='1' max='250' value='" + String(settings.radiusNm) + "'></div>";
   b += F("<div><label>Refresh (seconds)</label>");
   b += "<input name='refresh' type='number' min='2' max='3600' value='" + String(settings.refreshSec) + "'></div></div>";
-  b += F("<label>Screen brightness</label><select name='bright'>");
-  static const struct { uint8_t v; const char* n; } levels[] = {
-      {255, "100%"}, {200, "80%"}, {160, "60%"}, {80, "30%"}, {25, "10%"}};
-  for (auto& l : levels) {
-    b += "<option value='" + String(l.v) + "'";
-    if (abs((int)settings.brightness - l.v) < 20) b += " selected";
-    b += ">" + String(l.n) + "</option>";
-  }
-  b += F("</select>");
   b += F("<label>Data source</label><select name='src' id='src' onchange=\"document.getElementById('u').style.display=this.value=='custom'?'block':'none'\">");
   b += opt("adsblol", "adsb.lol (default)", src);
   b += opt("adsbfi", "adsb.fi", src);
@@ -143,6 +163,53 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   b += "<label>Receiver URL</label><input name='url' placeholder='http://192.168.1.50/tar1090/data/aircraft.json' value='" +
        (custom ? esc(src) : String()) + "'></div>";
   b += F("<button type='submit'>Save &amp; restart</button></form>");
+  pagePart(b);
+
+  // Alerts & display (applied straight away)
+  auto chk = [&](const char* name, uint8_t bit, const char* text) {
+    b += String("<label class='chk'><input type='checkbox' name='") + name + "'" +
+         ((settings.alerts & bit) ? " checked" : "") + ">" + text + "</label>";
+  };
+  b += F("<h2>Alerts</h2><form class='card' method='post' action='/alerts'>"
+         "<small>A banner on the radar and a coloured LED flash when:</small>");
+  chk("oh", ALERT_OVERHEAD, "A plane is about to pass overhead (green)");
+  b += "<div class='row'><div><label>Overhead = within (nm)</label><input name='ohnm' type='number' "
+       "min='1' max='20' value='" + String(settings.overheadNm) + "'></div><div><label>and below (ft)"
+       "</label><input name='ohft' type='number' min='1000' max='45000' step='500' value='" +
+       String(settings.overheadMaxFt) + "'></div></div>";
+  chk("em", ALERT_EMERGENCY, "Emergency squawk 7500 / 7600 / 7700 (red)");
+  chk("mil", ALERT_MILITARY, "Military aircraft (blue)");
+  chk("rare", ALERT_RARE, "Rare or special types below (purple)");
+  chk("heli", ALERT_HELI, "Helicopters (yellow)");
+  b += "<label>Rare types (ICAO type codes, comma separated)</label><textarea name='types' rows='3'>" +
+       esc(settings.rareTypes) + "</textarea>";
+  b += F("<h2 style='margin-top:18px'>Display</h2>");
+  b += String("<label class='chk'><input type='checkbox' name='map'") + (settings.showMap ? " checked" : "") +
+       ">Show map: coastlines, airports and runways</label>";
+  b += F("<label>Screen brightness</label><select name='bright'>");
+  static const struct { uint8_t v; const char* n; } levels[] = {
+      {0, "Automatic (light sensor)"}, {255, "100%"}, {204, "80%"}, {153, "60%"}, {77, "30%"}, {26, "10%"}};
+  for (auto& l : levels) {
+    b += "<option value='" + String(l.v) + "'";
+    if (settings.brightness == l.v || (l.v && abs((int)settings.brightness - l.v) < 13)) b += " selected";
+    b += ">" + String(l.n) + "</option>";
+  }
+  b += F("</select><button type='submit'>Save</button></form>");
+  pagePart(b);
+
+  // Light sensor calibration
+  snprintf(buf, sizeof(buf), "%d", uiLightReading());
+  b += "<h2>Light sensor</h2><div class='card'><table><tr><td>Reading now</td><td>" + String(buf) +
+       "</td></tr><tr><td>Calibrated bright / dark</td><td>" + String(settings.ldrBright) + " / " +
+       String(settings.ldrDark) + "</td></tr></table>"
+       "<small>For automatic brightness: with the tracker in normal daylight press the first "
+       "button; then in a dark room (or cover the sensor next to the screen) press the second. "
+       "Reload the page to see the reading change.</small><div class='two'>"
+       "<form method='post' action='/ldr'><input type='hidden' name='w' value='bright'>"
+       "<button class='alt'>It's bright now</button></form>"
+       "<form method='post' action='/ldr'><input type='hidden' name='w' value='dark'>"
+       "<button class='alt'>It's dark now</button></form></div></div>";
+  pagePart(b);
 
   // Password
   b += F("<h2>Settings page password</h2><form class='card' method='post' action='/password'>"
@@ -161,7 +228,8 @@ static void handleRoot(const char* message = nullptr, bool error = false,
          "The tracker will restart into WiFi setup.')\"><button class='danger'>Forget WiFi &amp; run setup again</button></form>"
          "</div><p><small>Settings page: http://" WEB_HOSTNAME ".local/ &middot; "
          "Data: adsb.lol / adsb.fi / airplanes.live, routes: adsbdb.com</small></p>");
-  sendPage(b);
+  pagePart(b);
+  pageEnd();
 }
 
 static void handleSave() {
@@ -179,6 +247,31 @@ static void handleSave() {
   sendPage(F("<div class='msg ok'>Saved. The tracker is restarting&hellip; this page will "
              "reload in a few seconds.</div><script>setTimeout(()=>location='/',9000)</script>"));
   restartAt = millis() + 800;
+}
+
+static void handleAlerts() {
+  uint8_t a = 0;
+  if (server.hasArg("oh")) a |= ALERT_OVERHEAD;
+  if (server.hasArg("em")) a |= ALERT_EMERGENCY;
+  if (server.hasArg("mil")) a |= ALERT_MILITARY;
+  if (server.hasArg("rare")) a |= ALERT_RARE;
+  if (server.hasArg("heli")) a |= ALERT_HELI;
+  String bright = server.arg("bright");
+  const char* err = settingsApplyAlerts(a, server.arg("ohnm").c_str(), server.arg("ohft").c_str(),
+                                        server.arg("types").c_str(), server.hasArg("map"),
+                                        bright.length() ? bright.c_str() : nullptr);
+  handleRoot(err ? err : "Alerts and display saved", err != nullptr);
+}
+
+static void handleLdr() {
+  int v = uiLightReading();
+  bool bright = server.arg("w") == "bright";
+  if (bright) settings.ldrBright = v;
+  else settings.ldrDark = v;
+  settingsSave();
+  char msg[64];
+  snprintf(msg, sizeof(msg), "Saved %d as the %s reading", v, bright ? "bright" : "dark");
+  handleRoot(msg);
 }
 
 static void handlePassword() {
@@ -206,6 +299,8 @@ void webBegin() {
   server.on("/", HTTP_GET, []() { if (authorized()) handleRoot(); });
   server.on("/save", HTTP_POST, []() { if (authorized()) handleSave(); });
   server.on("/password", HTTP_POST, []() { if (authorized()) handlePassword(); });
+  server.on("/alerts", HTTP_POST, []() { if (authorized()) handleAlerts(); });
+  server.on("/ldr", HTTP_POST, []() { if (authorized()) handleLdr(); });
   server.on("/restart", HTTP_POST, []() {
     if (!authorized()) return;
     sendPage(F("<div class='msg ok'>Restarting&hellip;</div><script>setTimeout(()=>location='/',9000)</script>"));
