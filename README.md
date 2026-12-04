@@ -134,8 +134,8 @@ Libraries are downloaded automatically and the display driver is configured in
 3. Pick your network, enter the password, and fill in:
    - **Latitude / Longitude** of your home in decimal degrees
      (right-click a spot in Google Maps to copy them).
-   - **Radius** in nautical miles (default 40).
-   - **Refresh interval** in seconds (default 15).
+   - **Radius** in nautical miles (default 80).
+   - **Refresh interval** in seconds (default 10).
    - **Source** (see below).
 4. Press **Save**. The board connects and starts tracking.
 

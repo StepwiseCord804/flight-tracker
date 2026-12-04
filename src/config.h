@@ -8,8 +8,8 @@
 // ---------------------------------------------------------------------------
 #define DEFAULT_LAT          51.4700f   // decimal degrees, north positive
 #define DEFAULT_LON          -0.4543f   // decimal degrees, east positive
-#define DEFAULT_RADIUS_NM    40         // how far out to fetch aircraft
-#define DEFAULT_REFRESH_SEC  15         // seconds between fetches
+#define DEFAULT_RADIUS_NM    80         // how far out to fetch aircraft
+#define DEFAULT_REFRESH_SEC  10         // seconds between fetches
 
 // Data source. One of:
 //   "adsblol"  -> https://api.adsb.lol       (free, no key)
