@@ -496,7 +496,17 @@ static void radarTap(int x, int y) {
   }
   if (x >= PX) {
     if (inRect(x, y, PX, BTN_ZOOM_Y, PW / 2, BTN_H) && zoomIdx > 0) zoomIdx--;
-    else if (inRect(x, y, PX + PW / 2, BTN_ZOOM_Y, PW / 2, BTN_H) && zoomIdx + 1 < zoomCount) zoomIdx++;
+    else if (inRect(x, y, PX + PW / 2, BTN_ZOOM_Y, PW / 2, BTN_H)) {
+      if (zoomIdx + 1 < zoomCount) zoomIdx++;
+      else {  // already showing the whole fetch radius
+        char title[24], ip[40];
+        snprintf(title, sizeof(title), "Max range %u nm", settings.radiusNm);
+        snprintf(ip, sizeof(ip), "on http://%s", WiFi.localIP().toString().c_str());
+        uiSplash(title, "To see further, raise Radius", ip);
+        infoUntil = millis() + 4000;
+        return;
+      }
+    }
     else if (inRect(x, y, PX, BTN_LIST_Y, PW, BTN_H)) { view = V_LIST; viewDirty = true; return; }
     else if (inRect(x, y, PX, BTN_BRT_Y, PW, BTN_H)) {
       static const uint8_t levels[] = {255, 160, 80, 25};
