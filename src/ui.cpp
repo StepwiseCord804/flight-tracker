@@ -181,6 +181,48 @@ static Blip blips[MAX_AIRCRAFT];
 static int16_t trailX[MAX_AIRCRAFT][TRAIL_N], trailY[MAX_AIRCRAFT][TRAIL_N];
 static bool trailOn[MAX_AIRCRAFT][TRAIL_N];
 
+// True if a line between rows y0 and y1 can touch this strip. TFT_eSPI walks
+// every pixel of a line even where it is off the sprite, and the radar draws
+// every line once per strip, so skipping the rest saves most of the work.
+static inline bool inStrip(int y0, int y1) {
+  return !((y0 < 0 && y1 < 0) || (y0 >= STRIP_H && y1 >= STRIP_H));
+}
+
+// Anti-aliased line onto the black background, with sub-pixel end points: the
+// sweep glides from frame to frame instead of jumping a whole pixel at a time.
+// Only rows inside this strip are visited.
+static void drawSmoothLine(TFT_eSprite& s, float x0, float y0, float x1, float y1, float width,
+                           uint16_t col) {
+  const bool steep = fabsf(y1 - y0) > fabsf(x1 - x0);
+  if (steep) {  // walk along y
+    float t = x0; x0 = y0; y0 = t;
+    t = x1; x1 = y1; y1 = t;
+  }
+  if (x0 > x1) {
+    float t = x0; x0 = x1; x1 = t;
+    t = y0; y0 = y1; y1 = t;
+  }
+  if (x1 - x0 < 0.01f) return;
+  const float slope = (y1 - y0) / (x1 - x0);
+  const float half = 0.5f * width * sqrtf(1.0f + slope * slope);  // half width along the minor axis
+  int a = (int)ceilf(x0 - 0.5f), b = (int)floorf(x1 + 0.5f);
+  if (steep) {
+    if (a < 0) a = 0;
+    if (b > STRIP_H - 1) b = STRIP_H - 1;
+  }
+  for (int m = a; m <= b; m++) {
+    const float c = y0 + (m - x0) * slope;  // centre of the line at this step
+    const int p0 = (int)floorf(c - half + 0.5f), p1 = (int)floorf(c + half + 0.5f);
+    for (int p = p0; p <= p1; p++) {
+      float cov = fminf(p + 0.5f, c + half) - fmaxf(p - 0.5f, c - half);  // how much of the pixel it covers
+      if (cov < 0.04f) continue;
+      uint16_t px = scale565(col, cov > 1 ? 1 : cov);
+      if (steep) s.drawPixel(p, m, px);
+      else s.drawPixel(m, p, px);
+    }
+  }
+}
+
 static void drawPlaneIcon(TFT_eSprite& s, int x, int y, float trk, uint16_t col) {
   if (isnan(trk)) {
     s.fillRect(x - 2, y - 2, 5, 5, col);
@@ -225,7 +267,7 @@ static void drawMapStrip(TFT_eSprite& s, int oy) {
       float fx = (xs[j] - cx) * k, fy = (ys[j] - cy) * k;
       bool in = fx * fx + fy * fy <= lim2;
       int x = RCX + (int)fx, y = RCY - (int)fy - oy;
-      if (j && in && pin) s.drawLine(px, py, x, y, C_COAST);
+      if (j && in && pin && inStrip(py, y)) s.drawLine(px, py, x, y, C_COAST);
       px = x;
       py = y;
       pin = in;
@@ -294,7 +336,7 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
                      RCX + sinf(a1) * RR, cy - cosf(a1) * RR, c);
     }
     float a = f.sweepDeg * geo::DEG2RAD;
-    s.drawLine(RCX, cy, RCX + sinf(a) * RR, cy - cosf(a) * RR, tft.color565(40, 200, 90));
+    drawSmoothLine(s, RCX, cy, RCX + sinf(a) * RR, cy - cosf(a) * RR, 1.7f, tft.color565(40, 200, 90));
   }
 
   if (mapReady && settings.showMap) drawMapStrip(s, oy);
@@ -306,8 +348,8 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
   for (int d = 0; d < 360; d += 10) {
     float a = d * geo::DEG2RAD;
     int len = (d % 30 == 0) ? 5 : 2;
-    s.drawLine(RCX + sinf(a) * (RR - len), cy - cosf(a) * (RR - len), RCX + sinf(a) * RR,
-               cy - cosf(a) * RR, 0x0360);
+    int y0 = cy - cosf(a) * (RR - len), y1 = cy - cosf(a) * RR;
+    if (inStrip(y0, y1)) s.drawLine(RCX + sinf(a) * (RR - len), y0, RCX + sinf(a) * RR, y1, 0x0360);
   }
   s.setTextColor(C_RING_TXT);
   s.setTextDatum(TL_DATUM);
@@ -335,7 +377,7 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
       int x2 = k + 1 < n ? trailX[i][k + 1] : b.x;
       int y2 = k + 1 < n ? trailY[i][k + 1] : b.y;
       bool on2 = k + 1 < n ? trailOn[i][k + 1] : true;
-      if (!trailOn[i][k] || !on2) continue;
+      if (!trailOn[i][k] || !on2 || !inStrip(y1 - oy, y2 - oy)) continue;
       uint16_t c = scale565(col, 0.12f + 0.4f * (k + 1) / n);
       s.drawLine(x1, y1 - oy, x2, y2 - oy, c);
     }
@@ -354,7 +396,8 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
       float len = (a.gs / 60.0f) * RR / rangeNm();
       if (len > 2) {
         float t = a.track * geo::DEG2RAD;
-        s.drawLine(x, y, x + sinf(t) * len, y - cosf(t) * len, scale565(col, 0.45f));
+        int ex = x + sinf(t) * len, ey = y - cosf(t) * len;
+        if (inStrip(y, ey)) s.drawLine(x, y, ex, ey, scale565(col, 0.45f));
       }
     }
     if (y < -24 || y > STRIP_H + 24) continue;  // nothing else reaches this strip
@@ -407,6 +450,7 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
 
 static void drawRadarStrips() {
   diagUi("drawing radar");
+  const uint32_t frameStart = millis();
   FrameState f;
   f.sweepDeg = (millis() % SWEEP_MS) * 360.0f / SWEEP_MS;
   f.blink = (millis() / 400) & 1;
@@ -446,6 +490,20 @@ static void drawRadarStrips() {
   if (dmaOk) {
     tft.dmaWait();
     tft.endWrite();
+  }
+
+  // Frame rate report on the serial monitor every 30 s
+  static uint32_t statFrom = 0, statFrames = 0, statBusy = 0, statWorst = 0;
+  const uint32_t took = millis() - frameStart;
+  if (!statFrom) statFrom = frameStart;
+  statFrames++;
+  statBusy += took;
+  if (took > statWorst) statWorst = took;
+  if (millis() - statFrom >= 30000) {
+    Serial.printf("[ui] radar %.1f fps, frame %lu ms average, %lu ms slowest\n",
+                  statFrames * 1000.0f / (millis() - statFrom), statBusy / statFrames, statWorst);
+    statFrom = millis();
+    statFrames = statBusy = statWorst = 0;
   }
 }
 
@@ -1310,7 +1368,7 @@ void uiLoop() {
         viewDirty = false;
         lastPanel = 0;
       }
-      if (now - lastFrame >= (stripsOk ? 30 : 1000)) {
+      if (now - lastFrame >= (stripsOk ? 20 : 1000)) {  // up to 50 frames a second
         lastFrame = now;
         stripsOk ? drawRadarStrips() : drawRadarFallback();
       }
