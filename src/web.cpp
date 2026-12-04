@@ -135,6 +135,7 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   snprintf(buf, sizeof(buf), "%lud %luh %lum", millis() / 86400000UL, (millis() / 3600000UL) % 24,
            (millis() / 60000UL) % 60);
   b += "<tr><td>Running for</td><td>" + String(buf) + "</td></tr>";
+  b += F("<tr><td>Firmware built</td><td>" __DATE__ " " __TIME__ "</td></tr>");
   snprintf(buf, sizeof(buf), "%u KB free<br><small>largest block %u KB, lowest %u KB</small>",
            ESP.getFreeHeap() / 1024, ESP.getMaxAllocHeap() / 1024, ESP.getMinFreeHeap() / 1024);
   b += "<tr><td>Memory</td><td>" + String(buf) + "</td></tr>";

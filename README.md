@@ -121,7 +121,27 @@ If the port doesn't show up, install the board's USB driver: most CYDs use a
 [CH340](https://www.wch-ic.com/downloads/CH341SER_EXE.html) chip.
 If connecting fails, hold the **BOOT** button while clicking **Connect**.
 
-Flashing this way wipes saved WiFi settings, so you'll go through setup again.
+Flashing the full image this way wipes saved WiFi settings, so you'll go
+through setup again. For later updates, use the update file below instead.
+
+### Updating later without losing your settings
+
+Every build also has a smaller **update file** that contains only the program,
+not the area where WiFi and settings are stored:
+
+| Board | Update file | Flash address |
+|---|---|---|
+| Original, one micro-USB port | [`firmware/cyd-update.bin`](firmware/cyd-update.bin) | **`0x10000`** |
+| Newer, micro-USB **and** USB-C ports | [`firmware/cyd2usb-update.bin`](firmware/cyd2usb-update.bin) | **`0x10000`** |
+
+Use the same web flasher as above, but enter **`0x10000`** as the Flash Address
+(not `0x0`) and pick the `-update.bin` file. Don't press "Erase". After it
+finishes, unplug and replug: the tracker reconnects to your WiFi with all your
+settings. The settings page shows the firmware build date, so you can check the
+update took.
+
+Only use the full image (at `0x0`) for the very first install, or if the board
+won't start.
 
 ### Option B: from the command line
 

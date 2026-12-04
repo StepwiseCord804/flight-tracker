@@ -1,8 +1,10 @@
-# PlatformIO post-build step: combines bootloader, partition table and app into
-# one image (firmware/<env>.bin) that can be flashed at address 0x0 from a
-# browser-based flasher - no toolchain needed.
+# PlatformIO post-build step. Writes two files for browser flashing:
+#   firmware/<env>.bin         full image (bootloader + partitions + app) at 0x0,
+#                              for the first install - this wipes saved settings
+#   firmware/<env>-update.bin  just the app, at 0x10000 - keeps WiFi and settings
 Import("env")
 import os
+import shutil
 
 
 def merge_bin(source, target, env):
@@ -20,6 +22,10 @@ def merge_bin(source, target, env):
            "--flash_size", "4MB"] + ['"%s"' % i for i in images]
     env.Execute(" ".join(cmd))
     print("Merged image for browser flashing: %s" % out)
+
+    update = os.path.join(out_dir, env.subst("$PIOENV") + "-update.bin")
+    shutil.copyfile(str(target[0]), update)
+    print("Update image (flash at 0x10000, keeps settings): %s" % update)
 
 
 env.AddPostAction("$BUILD_DIR/${PROGNAME}.bin", merge_bin)
