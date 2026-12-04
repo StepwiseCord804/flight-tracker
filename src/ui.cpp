@@ -30,8 +30,6 @@ static const uint16_t C_ACCENT = 0x07FF;      // cyan
 static const uint16_t C_HOME = TFT_WHITE;
 
 static TFT_eSPI tft;
-static TFT_eSprite radar(&tft);
-static bool spriteOk = false;
 static SPIClass touchSpi(VSPI);
 static XPT2046_Touchscreen ts(XPT2046_CS, XPT2046_IRQ);
 
@@ -169,6 +167,70 @@ static void statusText(char* buf, size_t len, uint16_t& col) {
 // ---------------------------------------------------------------------------
 // Radar view
 // ---------------------------------------------------------------------------
+// The radar is drawn in full 16-bit colour as 4 horizontal strips of 240x60,
+// using two strip buffers: while one strip is sent to the screen by DMA the
+// next one is being drawn. Same memory as a single 8-bit 240x240 buffer, but
+// smooth colour gradients and faster updates (less tearing).
+static const int STRIP_H = 60, STRIPS = RADAR / STRIP_H;
+static TFT_eSprite stripA(&tft), stripB(&tft);
+static TFT_eSprite* strips[2] = {&stripA, &stripB};
+static bool stripsOk = false, dmaOk = false;
+
+static const uint32_t SWEEP_MS = 4000;   // one revolution
+static const float SWEEP_TRAIL_DEG = 70; // length of the fading glow behind it
+
+// Per-frame precomputed aircraft state
+struct Blip {
+  int16_t x, y;
+  bool on;
+  float sinceSweep;  // degrees the sweep has moved past this plane
+};
+static Blip blips[MAX_AIRCRAFT];
+
+// Short position history per aircraft, indexed like list.ac
+static const int TRAIL_N = 8;
+struct Trail {
+  char hex[7];
+  uint8_t n;
+  float lat[TRAIL_N], lon[TRAIL_N];
+};
+static Trail trails[MAX_AIRCRAFT], trailsTmp[MAX_AIRCRAFT];
+static uint16_t trailCount = 0;
+static int16_t trailX[MAX_AIRCRAFT][TRAIL_N], trailY[MAX_AIRCRAFT][TRAIL_N];
+static bool trailOn[MAX_AIRCRAFT][TRAIL_N];
+
+// Called on every fresh fetch: carry each aircraft's history over (matched by
+// hex, since the list is re-sorted) and append its newly reported position.
+static void updateTrails() {
+  for (int i = 0; i < list.count; i++) {
+    const Aircraft& a = list.ac[i];
+    Trail& t = trailsTmp[i];
+    int j = 0;
+    while (j < trailCount && strcmp(trails[j].hex, a.hex) != 0) j++;
+    if (j < trailCount) t = trails[j];
+    else { strlcpy(t.hex, a.hex, sizeof(t.hex)); t.n = 0; }
+    if (t.n && fabsf(t.lat[t.n - 1] - a.lat) < 1e-5f && fabsf(t.lon[t.n - 1] - a.lon) < 1e-5f)
+      continue;  // no new position
+    if (t.n == TRAIL_N) {
+      memmove(t.lat, t.lat + 1, sizeof(float) * (TRAIL_N - 1));
+      memmove(t.lon, t.lon + 1, sizeof(float) * (TRAIL_N - 1));
+      t.n--;
+    }
+    t.lat[t.n] = a.lat;
+    t.lon[t.n] = a.lon;
+    t.n++;
+  }
+  memcpy(trails, trailsTmp, sizeof(Trail) * list.count);
+  trailCount = list.count;
+}
+
+static uint16_t scale565(uint16_t c, float f) {
+  if (f >= 1) return c;
+  if (f <= 0) return 0;
+  uint16_t r = ((c >> 11) & 31) * f, g = ((c >> 5) & 63) * f, b = (c & 31) * f;
+  return (r << 11) | (g << 5) | b;
+}
+
 static void drawPlaneIcon(TFT_eSprite& s, int x, int y, float trk, uint16_t col) {
   if (isnan(trk)) {
     s.fillRect(x - 2, y - 2, 5, 5, col);
@@ -180,79 +242,112 @@ static void drawPlaneIcon(TFT_eSprite& s, int x, int y, float trk, uint16_t col)
   int nx = x + sx * 7, ny = y + cy * 7;       // nose
   int lx = x - sx * 4 + px * 4, ly = y - cy * 4 + py * 4;
   int rx = x - sx * 4 - px * 4, ry = y - cy * 4 - py * 4;
-  s.fillTriangle(nx, ny, lx, ly, x - sx * 1.5f, y - cy * 1.5f, col);
-  s.fillTriangle(nx, ny, rx, ry, x - sx * 1.5f, y - cy * 1.5f, col);
+  int bx = x - sx * 1.5f, by = y - cy * 1.5f;
+  s.fillTriangle(nx, ny, lx, ly, bx, by, col);
+  s.fillTriangle(nx, ny, rx, ry, bx, by, col);
 }
 
-static void drawRadarSprite() {
-  TFT_eSprite& s = radar;
+struct FrameState {
+  float sweepDeg;
+  bool labels;
+  bool blink;
+};
+
+static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
+  const int cy = RCY - oy;  // radar centre in strip coordinates
+  char buf[16];
   s.fillSprite(C_BG);
 
-  // Range rings + crosshair
-  for (int i = 1; i <= 3; i++) s.drawCircle(RCX, RCY, RR * i / 3, C_RING);
-  s.drawFastHLine(RCX - RR, RCY, RR * 2, C_RING);
-  s.drawFastVLine(RCX, RCY - RR, RR * 2, C_RING);
+  // Sweep: a smooth fading wedge behind a bright leading edge.
+  if (RADAR_SWEEP) {
+    const int steps = 35;
+    const float stepDeg = SWEEP_TRAIL_DEG / steps;
+    for (int k = steps - 1; k >= 0; k--) {
+      float a0 = (f.sweepDeg - k * stepDeg) * geo::DEG2RAD;
+      float a1 = (f.sweepDeg - (k + 1) * stepDeg) * geo::DEG2RAD;
+      float fade = 1.0f - (float)k / steps;
+      fade = fade * fade;
+      uint16_t c = tft.color565(0, 8 + 70 * fade, 4 + 30 * fade);
+      s.fillTriangle(RCX, cy, RCX + sinf(a0) * RR, cy - cosf(a0) * RR,
+                     RCX + sinf(a1) * RR, cy - cosf(a1) * RR, c);
+    }
+    float a = f.sweepDeg * geo::DEG2RAD;
+    s.drawLine(RCX, cy, RCX + sinf(a) * RR, cy - cosf(a) * RR, tft.color565(90, 255, 160));
+  }
+
+  // Range rings, crosshair, bezel ticks
+  for (int i = 1; i <= 3; i++) s.drawCircle(RCX, cy, RR * i / 3, i == 3 ? 0x0360 : C_RING);
+  s.drawFastHLine(RCX - RR, cy, RR * 2, C_RING);
+  s.drawFastVLine(RCX, cy - RR, RR * 2, C_RING);
+  for (int d = 0; d < 360; d += 10) {
+    float a = d * geo::DEG2RAD;
+    int len = (d % 30 == 0) ? 5 : 2;
+    s.drawLine(RCX + sinf(a) * (RR - len), cy - cosf(a) * (RR - len), RCX + sinf(a) * RR,
+               cy - cosf(a) * RR, 0x0360);
+  }
   s.setTextColor(C_RING_TXT);
   s.setTextDatum(TL_DATUM);
-  char buf[16];
   for (int i = 1; i <= 3; i++) {
     float nm = rangeNm() * i / 3;
     if (nm < 10 && fmodf(nm, 1) > 0.05f) snprintf(buf, sizeof(buf), "%.1f", nm);
     else snprintf(buf, sizeof(buf), "%d", (int)roundf(nm));
     int r = RR * i / 3;
-    s.drawString(buf, RCX + r * 0.707f + 2, RCY + r * 0.707f - 2, 1);
+    s.drawString(buf, RCX + r * 0.707f + 2, cy + r * 0.707f - 2, 1);
   }
-  s.setTextColor(C_RING_TXT);
   s.setTextDatum(MC_DATUM);
-  s.drawString("N", RCX, 6, 1);
-  s.drawString("S", RCX, RADAR - 5, 1);
-  s.drawString("E", RADAR - 5, RCY, 1);
-  s.drawString("W", 5, RCY, 1);
+  s.drawString("N", RCX, 6 - oy, 1);
+  s.drawString("S", RCX, RADAR - 5 - oy, 1);
+  s.drawString("E", RADAR - 5, cy, 1);
+  s.drawString("W", 5, cy, 1);
 
-  // Sweep
-  if (RADAR_SWEEP) {
-    float ang = (millis() % 4000) / 4000.0f * 360.0f;
-    for (int i = 5; i >= 0; i--) {
-      float a = (ang - i * 4) * geo::DEG2RAD;
-      uint8_t g = i == 0 ? 255 : 110 - i * 18;
-      s.drawLine(RCX, RCY, RCX + sinf(a) * RR, RCY - cosf(a) * RR, tft.color565(0, g, 0));
+  // Trails (oldest point dimmest), ending at the plane's current position
+  for (int i = 0; i < list.count && i < trailCount; i++) {
+    const Blip& b = blips[i];
+    int n = trails[i].n;
+    if (!b.on || n == 0) continue;
+    uint16_t col = altColor(list.ac[i]);
+    for (int k = 0; k < n; k++) {
+      int x1 = trailX[i][k], y1 = trailY[i][k];
+      int x2 = k + 1 < n ? trailX[i][k + 1] : b.x;
+      int y2 = k + 1 < n ? trailY[i][k + 1] : b.y;
+      bool on2 = k + 1 < n ? trailOn[i][k + 1] : true;
+      if (!trailOn[i][k] || !on2) continue;
+      uint16_t c = scale565(col, 0.12f + 0.4f * (k + 1) / n);
+      s.drawLine(x1, y1 - oy, x2, y2 - oy, c);
     }
   }
 
-  // Aircraft
-  int visible = 0;
-  int sx[MAX_AIRCRAFT], sy[MAX_AIRCRAFT];
-  bool on[MAX_AIRCRAFT];
-  for (int i = 0; i < list.count; i++) {
-    float lat, lon;
-    currentPos(list.ac[i], lat, lon);
-    on[i] = toScreen(lat, lon, sx[i], sy[i]);
-    if (on[i]) visible++;
-  }
-  bool labels = visible <= 25;
-  bool blink = (millis() / 400) & 1;
-
-  // Draw far-to-near so the closest planes are on top.
+  // Aircraft, far-to-near so the closest are on top
   for (int i = list.count - 1; i >= 0; i--) {
-    if (!on[i]) continue;
+    const Blip& b = blips[i];
+    if (!b.on) continue;
     const Aircraft& a = list.ac[i];
+    int x = b.x, y = b.y - oy;
     uint16_t col = altColor(a);
-    int x = sx[i], y = sy[i];
 
     // 1-minute speed vector
     if (!isnan(a.gs) && !isnan(a.track) && !a.onGround) {
       float len = (a.gs / 60.0f) * RR / rangeNm();
       if (len > 2) {
         float t = a.track * geo::DEG2RAD;
-        s.drawLine(x, y, x + sinf(t) * len, y - cosf(t) * len, C_DIM);
+        s.drawLine(x, y, x + sinf(t) * len, y - cosf(t) * len, scale565(col, 0.45f));
       }
     }
-    drawPlaneIcon(s, x, y, a.track, col);
+    if (y < -24 || y > STRIP_H + 24) continue;  // nothing else reaches this strip
 
-    if (a.emergency && blink) s.drawCircle(x, y, 11, TFT_RED);
+    // Phosphor effect: brightest just after the sweep passes, with a ping ring.
+    float glow = 1.0f;
+    if (RADAR_SWEEP) {
+      float d = 1.0f - b.sinceSweep / 360.0f;
+      glow = 0.6f + 0.4f * d * d * d;
+      if (b.sinceSweep < 30) s.drawCircle(x, y, 5 + b.sinceSweep / 3, scale565(col, 1.0f - b.sinceSweep / 30));
+    }
+    drawPlaneIcon(s, x, y, a.track, scale565(col, glow));
+
+    if (a.emergency && f.blink) s.drawCircle(x, y, 11, TFT_RED);
     if (selValid && strcmp(a.hex, selHex) == 0) s.drawCircle(x, y, 10, TFT_WHITE);
 
-    if (labels) {
+    if (f.labels) {
       s.setTextDatum(TL_DATUM);
       s.setTextColor(col);
       s.drawString(a.label(), x + 8, y - 8, 1);
@@ -265,11 +360,50 @@ static void drawRadarSprite() {
   }
 
   // Home marker
-  s.drawFastHLine(RCX - 4, RCY, 9, C_HOME);
-  s.drawFastVLine(RCX, RCY - 4, 9, C_HOME);
-  s.drawCircle(RCX, RCY, 2, C_HOME);
+  s.drawFastHLine(RCX - 4, cy, 9, C_HOME);
+  s.drawFastVLine(RCX, cy - 4, 9, C_HOME);
+  s.drawCircle(RCX, cy, 2, C_HOME);
+}
 
-  radar.pushSprite(0, 0);
+static void drawRadarStrips() {
+  FrameState f;
+  f.sweepDeg = (millis() % SWEEP_MS) * 360.0f / SWEEP_MS;
+  f.blink = (millis() / 400) & 1;
+
+  int visible = 0;
+  for (int i = 0; i < list.count; i++) {
+    Blip& b = blips[i];
+    float lat, lon;
+    int x, y;
+    currentPos(list.ac[i], lat, lon);
+    b.on = toScreen(lat, lon, x, y);
+    b.x = x;
+    b.y = y;
+    if (b.on) visible++;
+    float brg = atan2f(x - RCX, RCY - y) * geo::RAD2DEG;
+    b.sinceSweep = fmodf(f.sweepDeg - brg + 720.0f, 360.0f);
+    if (i < trailCount) {
+      for (int k = 0; k < trails[i].n; k++) {
+        trailOn[i][k] = toScreen(trails[i].lat[k], trails[i].lon[k], x, y);
+        trailX[i][k] = x;
+        trailY[i][k] = y;
+      }
+    }
+  }
+  f.labels = visible <= 25;
+
+  if (dmaOk) tft.startWrite();
+  for (int n = 0; n < STRIPS; n++) {
+    // Strip n-1 may still be going out by DMA from the other buffer.
+    TFT_eSprite& sp = *strips[n & 1];
+    drawStrip(sp, n * STRIP_H, f);
+    if (dmaOk) tft.pushImageDMA(0, n * STRIP_H, RADAR, STRIP_H, (uint16_t*)sp.getPointer());
+    else sp.pushSprite(0, n * STRIP_H);
+  }
+  if (dmaOk) {
+    tft.dmaWait();
+    tft.endWrite();
+  }
 }
 
 static void drawRadarFallback() {
@@ -685,9 +819,17 @@ void uiBegin() {
   ts.begin(touchSpi);
   ts.setRotation(1);
 
-  radar.setColorDepth(8);
-  spriteOk = radar.createSprite(RADAR, RADAR) != nullptr;
-  if (!spriteOk) Serial.println("[ui] sprite alloc failed, using direct drawing");
+  stripA.setColorDepth(16);
+  stripB.setColorDepth(16);
+  stripsOk = stripA.createSprite(RADAR, STRIP_H) && stripB.createSprite(RADAR, STRIP_H);
+  if (stripsOk) {
+    dmaOk = tft.initDMA();
+    Serial.printf("[ui] radar: 16-bit strips, DMA %s\n", dmaOk ? "on" : "off");
+  } else {
+    stripA.deleteSprite();
+    stripB.deleteSprite();
+    Serial.println("[ui] sprite alloc failed, using direct drawing");
+  }
 
   // Zoom levels that fit inside the fetch radius
   zoomCount = 0;
@@ -741,6 +883,7 @@ void uiLoop() {
   }
 
   bool fresh = netGetAircraft(list);
+  if (fresh) updateTrails();
   if (fresh && listScroll >= list.count) listScroll = 0;
 
   static uint32_t lastPanel = 0, lastFrame = 0;
@@ -754,9 +897,9 @@ void uiLoop() {
         viewDirty = false;
         lastPanel = 0;
       }
-      if (now - lastFrame >= (spriteOk ? 50 : 1000)) {
+      if (now - lastFrame >= (stripsOk ? 30 : 1000)) {
         lastFrame = now;
-        spriteOk ? drawRadarSprite() : drawRadarFallback();
+        stripsOk ? drawRadarStrips() : drawRadarFallback();
       }
       if (fresh || now - lastPanel >= 1000) {
         lastPanel = now;

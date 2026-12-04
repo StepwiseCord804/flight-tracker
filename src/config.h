@@ -23,7 +23,7 @@
 // ---------------------------------------------------------------------------
 #define MAX_AIRCRAFT         80     // nearest N aircraft are kept
 #define SHOW_GROUND_TRAFFIC  false  // planes/vehicles reporting "ground"
-#define RADAR_SWEEP          true   // rotating sweep line on the radar
+#define RADAR_SWEEP          true   // rotating sweep with glow + blip highlight
 #define DEAD_RECKONING       true   // move planes smoothly between fetches
 #define MAX_EXTRAPOLATE_SEC  90     // stop extrapolating after this long
 #define STALE_AFTER_SEC      60     // drop aircraft whose position is older

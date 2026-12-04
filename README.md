@@ -23,7 +23,9 @@ Layout of the main screen:
 
 - **Radar view** – planes drawn as arrows pointing along their track, coloured by
   altitude (orange = low → green → blue → magenta = high), labelled with callsign
-  and flight level, with a 1-minute speed vector and a rotating sweep.
+  and flight level, with a 1-minute speed vector and a trail of where they've
+  been. A rotating sweep with a fading glow lights each plane up as it passes.
+  Drawn in full 16-bit colour and sent to the screen by DMA for smooth motion.
 - **Smooth motion** – positions are dead-reckoned between fetches, so planes glide
   instead of jumping every refresh.
 - **List view** – nearest flights sorted by distance: callsign, type, altitude,
@@ -206,13 +208,14 @@ core 0: net task ──HTTP/HTTPS──► API / local receiver
           ▼
      shared list (mutex)
           ▼
-core 1: UI loop ──► 240×240 8-bit sprite (radar, ~20 fps) + side panel
+core 1: UI loop ──► radar in 4 × 240×60 16-bit strips, double-buffered
+                    with DMA (~30 fps) + side panel
                     list/detail screens, touch handling
 ```
 
 - `src/net.cpp` – background fetch task, retry/back-off, adsbdb lookups
 - `src/parse.cpp` – streaming parser for readsb-format JSON
-- `src/ui.cpp` – radar, list and detail screens, touch
+- `src/ui.cpp` – radar (16-bit strips + DMA), list and detail screens, touch
 - `src/settings.cpp` – WiFiManager portal and saved preferences
 - `src/web.cpp` – settings page on the home network
 - `src/bodystream.h` – decodes chunked HTTP/1.1 responses for the parser
