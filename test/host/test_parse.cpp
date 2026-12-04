@@ -207,6 +207,20 @@ int main(int argc, char** argv) {
     printf("  photo: %s by %s\n", url, by);
     StringStream pn(slurp("data/airportdata_none.json"), false);
     CHECK(parsePhotoJson(pn, url, sizeof(url), by, sizeof(by)) == 0);
+
+    float la = 0, lo = 0;
+    int32_t off = 0;
+    char city[32];
+    StringStream g1(slurp("data/ipapi.json"), true);
+    CHECK(parseGeoJson(g1, la, lo, city, sizeof(city), off) == 1);
+    CHECK(la != 0 && lo != 0 && city[0] && off != INT32_MIN && off % 900 == 0);
+    printf("  ipapi: %.3f %.3f %s UTC%+d s\n", la, lo, city, off);
+    StringStream g2(slurp("data/ipwhois.json"), true);
+    CHECK(parseGeoJson(g2, la, lo, city, sizeof(city), off) == 1);
+    CHECK(off != INT32_MIN && off % 900 == 0);
+    printf("  ipwho.is: %.3f %.3f %s UTC%+d s\n", la, lo, city, off);
+    StringStream g3(slurp("data/ipapi_ratelimited.json"), false);
+    CHECK(parseGeoJson(g3, la, lo, city, sizeof(city), off) == 0);
   }
 
   // Optional: real captured responses passed on the command line.

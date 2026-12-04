@@ -28,6 +28,28 @@ struct Lock {
   ~Lock() { xSemaphoreGive(mtx); }
 };
 
+// A Stream that fills a fixed buffer (used to receive a photo).
+class BufferStream : public Stream {
+ public:
+  BufferStream(uint8_t* buf, size_t cap) : buf_(buf), cap_(cap) {}
+  size_t write(uint8_t c) override { return write(&c, 1); }
+  size_t write(const uint8_t* b, size_t n) override {
+    size_t k = n < cap_ - len_ ? n : cap_ - len_;
+    memcpy(buf_ + len_, b, k);
+    len_ += k;
+    return k;
+  }
+  int available() override { return 0; }
+  int read() override { return -1; }
+  int peek() override { return -1; }
+  void flush() override {}
+  size_t length() const { return len_; }
+
+ private:
+  uint8_t* buf_;
+  size_t cap_, len_ = 0;
+};
+
 static void setError(const char* msg) {
   Lock l;
   strlcpy(status.error, msg, sizeof(status.error));
@@ -66,6 +88,8 @@ class Request {
   }
   Stream& stream() { return *body; }
   int size() { return http.getSize(); }
+  // Copies the whole body into s using HTTPClient's own block-wise reader.
+  int writeTo(Stream* s) { return http.writeToStream(s); }
   bool connected() { return http.connected(); }
   int retryAfter() { return http.header("Retry-After").toInt(); }
   ~Request() {
@@ -248,29 +272,37 @@ static void downloadPhoto(const char* hex, const char* fallback) {
 
   uint8_t* buf = nullptr;
   size_t len = 0;
+  int err = 0;  // why there's no picture: PHOTO_ERR_*
   Request req;
   int code = req.get(url);
   if (code == 200) {
     int size = req.size();  // -1 if the server didn't say
     size_t cap = (size > 0 && (size_t)size <= PHOTO_MAX) ? size : PHOTO_MAX;
-    if (size <= 0 || (size_t)size <= PHOTO_MAX) buf = (uint8_t*)malloc(cap);
-    if (buf) {
-      Stream& s = req.stream();
-      uint32_t t0 = millis();
-      while (len < cap) {
-        int c = s.read();
-        if (c >= 0) {
-          buf[len++] = (uint8_t)c;
-          t0 = millis();
-          continue;
-        }
-        if (size > 0 && len >= (size_t)size) break;              // got it all
-        if (!req.connected() && s.available() <= 0) break;       // server closed
-        if (millis() - t0 > STREAM_TIMEOUT_MS) break;            // stalled
-        delay(2);
+    if (size > (int)PHOTO_MAX) err = PHOTO_ERR_TOO_BIG;
+    else if (!(buf = (uint8_t*)malloc(cap))) err = PHOTO_ERR_NO_MEMORY;
+    else {
+      BufferStream out(buf, cap);
+      int r = req.writeTo(&out);
+      len = out.length();
+      // A JPEG starts with FF D8 and ends with FF D9 (allow a few trailing bytes)
+      bool ends = false;
+      for (size_t back = 2; back <= 17 && back <= len && !ends; back++)
+        ends = buf[len - back] == 0xFF && buf[len - back + 1] == 0xD9;
+      // The decoder on the board only handles baseline JPEGs, not progressive ones.
+      bool progressive = false;
+      for (size_t i = 2; i + 4 < len && buf[i] == 0xFF;) {
+        uint8_t m = buf[i + 1];
+        if (m == 0xC2) { progressive = true; break; }
+        if (m == 0xC0 || m == 0xC1 || m == 0xDA) break;  // baseline frame / scan data
+        i += 2 + ((buf[i + 2] << 8) | buf[i + 3]);
       }
-      // A JPEG ends with FF D9; anything else is a truncated download.
-      if (len < 4 || buf[len - 2] != 0xFF || buf[len - 1] != 0xD9) {
+      if (progressive && ends) {
+        err = PHOTO_ERR_PROGRESSIVE;
+        free(buf);
+        buf = nullptr;
+      } else if (r < 0 || len < 4 || buf[0] != 0xFF || buf[1] != 0xD8 || !ends) {
+        Serial.printf("[photo] bad download: result %d, %u of %d bytes\n", r, (unsigned)len, size);
+        err = r < 0 ? PHOTO_ERR_CUT_OFF : PHOTO_ERR_NOT_JPEG;
         free(buf);
         buf = nullptr;
       }
@@ -278,8 +310,7 @@ static void downloadPhoto(const char* hex, const char* fallback) {
   }
   Serial.printf("[photo] %s -> %d, %u bytes%s (heap %u, max block %u)\n", hex, code,
                 (unsigned)len, buf ? "" : " failed", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
-  // code 0 = downloaded but not a usable JPEG
-  finishPhoto(hex, buf, len, buf ? PHOTO_READY : PHOTO_FAILED, code == 200 && !buf ? 0 : code, by);
+  finishPhoto(hex, buf, len, buf ? PHOTO_READY : PHOTO_FAILED, code == 200 && !buf ? err : code, by);
 }
 
 PhotoState netPhoto(const char* hex, const char* url, void (*draw)(const uint8_t*, size_t),
@@ -329,6 +360,8 @@ bool netGetAirframe(const char* hex, AirframeInfo& out) {
 }
 
 // ---------------------------------------------------------------------------
+static void refreshTimeZone();
+
 static void netTask(void*) {
   uint32_t lastReconnect = 0;
   for (;;) {
@@ -359,12 +392,14 @@ static void netTask(void*) {
     }
     if (cs[0]) lookupRoute(cs);
     if (hex[0]) lookupAirframe(hex);
+    refreshTimeZone();
+
     if (phex[0]) {
       // A photo is the least important download: if memory is short (another
       // HTTPS connection needs ~40 KB) skip it rather than risk the main fetch.
       if (ESP.getMaxAllocHeap() < PHOTO_MIN_HEAP) {
         Serial.printf("[photo] skipped: largest free block %u bytes\n", ESP.getMaxAllocHeap());
-        finishPhoto(phex, nullptr, 0, PHOTO_FAILED, -2, "");  // -2 = low memory
+        finishPhoto(phex, nullptr, 0, PHOTO_FAILED, PHOTO_ERR_LOW_MEMORY, "");
       } else {
         downloadPhoto(phex, purl);
       }
@@ -374,7 +409,7 @@ static void netTask(void*) {
   }
 }
 
-bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen) {
+bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen, int32_t& utcOffsetSec) {
   static const char* urls[] = {"https://ipapi.co/json/", "https://ipwho.is/"};
   for (const char* url : urls) {
     Request req;
@@ -383,22 +418,41 @@ bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen) {
       Serial.printf("[geo] %s -> %d\n", url, code);
       continue;
     }
-    JsonDocument filter;
-    filter["latitude"] = true;
-    filter["longitude"] = true;
-    filter["city"] = true;
-    JsonDocument doc;
-    if (deserializeJson(doc, req.stream(), DeserializationOption::Filter(filter))) continue;
-    if (!doc["latitude"].is<float>() || !doc["longitude"].is<float>()) continue;
-    float la = doc["latitude"], lo = doc["longitude"];
-    if (la == 0 && lo == 0) continue;
+    float la, lo;
+    char c[32];
+    int32_t off;
+    if (parseGeoJson(req.stream(), la, lo, c, sizeof(c), off) != 1) {
+      Serial.printf("[geo] %s: no location in the answer (rate limited?)\n", url);
+      continue;
+    }
     lat = la;
     lon = lo;
-    copyTrim(city, cityLen, doc["city"] | "");
-    Serial.printf("[geo] %.4f, %.4f (%s) from %s\n", lat, lon, city, url);
+    strlcpy(city, c, cityLen);
+    utcOffsetSec = off;
+    Serial.printf("[geo] %.4f, %.4f (%s) UTC%+ld s, from %s\n", lat, lon, city, (long)off, url);
     return true;
   }
   return false;
+}
+
+void netSetClock() {
+  configTime(settingsUtcOffsetSec(), 0, NTP_SERVER_1, NTP_SERVER_2);
+  Serial.printf("[time] UTC offset %ld s\n", (long)settingsUtcOffsetSec());
+}
+
+// Re-checks the time zone now and then, so summer time changes apply.
+static void refreshTimeZone() {
+  static uint32_t last = millis();
+  if (millis() - last < 6UL * 3600 * 1000) return;
+  last = millis();
+  float la, lo;
+  char city[32];
+  int32_t off = INT32_MIN;
+  if (netGeolocate(la, lo, city, sizeof(city), off) && off != INT32_MIN && off != settings.tzAutoSec) {
+    settings.tzAutoSec = off;
+    settingsSave();
+    netSetClock();
+  }
 }
 
 static TaskHandle_t netTaskHandle = nullptr;

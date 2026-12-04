@@ -186,9 +186,14 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   chk("heli", ALERT_HELI, "Helicopters (yellow)");
   b += "<label>Rare types (ICAO type codes, comma separated)</label><textarea name='types' rows='3'>" +
        esc(settings.rareTypes) + "</textarea>";
-  b += F("<h2 style='margin-top:18px'>Display</h2>");
+  b += F("<button type='submit'>Save alerts</button></form>");
+  pagePart(b);
+
+  b += F("<h2>Display</h2><form class='card' method='post' action='/display'>");
   b += String("<label class='chk'><input type='checkbox' name='map'") + (settings.showMap ? " checked" : "") +
        ">Show map: coastlines, airports and runways</label>";
+  b += String("<label class='chk'><input type='checkbox' name='azoom'") + (settings.autoZoom ? " checked" : "") +
+       ">Auto-zoom to fit the nearest planes (or tap the range on the radar)</label>";
   b += F("<label>Screen brightness</label><select name='bright'>");
   static const struct { uint8_t v; const char* n; } levels[] = {
       {0, "Automatic (light sensor)"}, {255, "100%"}, {204, "80%"}, {153, "60%"}, {77, "30%"}, {26, "10%"}};
@@ -197,7 +202,30 @@ static void handleRoot(const char* message = nullptr, bool error = false,
     if (settings.brightness == l.v || (l.v && abs((int)settings.brightness - l.v) < 13)) b += " selected";
     b += ">" + String(l.n) + "</option>";
   }
-  b += F("</select><button type='submit'>Save</button></form>");
+  b += F("</select>");
+
+  // Night clock
+  b += F("<label>Night clock</label><select name='clk'>");
+  static const char* modes[] = {"Off", "At night", "When the sky is empty", "At night or when the sky is empty"};
+  for (int m = 0; m < 4; m++)
+    b += "<option value='" + String(m) + "'" + (settings.clockMode == m ? " selected" : "") + ">" + modes[m] + "</option>";
+  b += F("</select>");
+  b += "<div class='row'><div><label>Night from (hour)</label><input name='clkf' type='number' min='0' "
+       "max='23' value='" + String(settings.clockFrom) + "'></div><div><label>until (hour)</label><input "
+       "name='clkt' type='number' min='0' max='23' value='" + String(settings.clockTo) + "'></div></div>";
+  b += String("<label class='chk'><input type='checkbox' name='c12'") + (settings.clock12h ? " checked" : "") +
+       ">12-hour clock</label>";
+  char tzv[12] = "", tzauto[24];
+  if (settings.tzMinutes != TZ_AUTO) snprintf(tzv, sizeof(tzv), "%g", settings.tzMinutes / 60.0);
+  snprintf(tzauto, sizeof(tzauto), "auto (now UTC%+g)", settings.tzAutoSec / 3600.0);
+  b += "<label>Time zone: hours from UTC</label><input name='tz' placeholder='" + String(tzauto) +
+       "' value='" + String(tzv) + "'><small>Leave empty to follow your location, including summer time.</small>";
+  struct tm now;
+  if (getLocalTime(&now, 0)) {
+    strftime(tzv, sizeof(tzv), "%H:%M", &now);
+    b += "<small> Time on the tracker now: <b>" + String(tzv) + "</b></small>";
+  }
+  b += F("<button type='submit'>Save display</button></form>");
   pagePart(b);
 
   // Light sensor calibration
@@ -259,11 +287,20 @@ static void handleAlerts() {
   if (server.hasArg("mil")) a |= ALERT_MILITARY;
   if (server.hasArg("rare")) a |= ALERT_RARE;
   if (server.hasArg("heli")) a |= ALERT_HELI;
-  String bright = server.arg("bright");
   const char* err = settingsApplyAlerts(a, server.arg("ohnm").c_str(), server.arg("ohft").c_str(),
-                                        server.arg("types").c_str(), server.hasArg("map"),
-                                        bright.length() ? bright.c_str() : nullptr);
-  handleRoot(err ? err : "Alerts and display saved", err != nullptr);
+                                        server.arg("types").c_str());
+  handleRoot(err ? err : "Alerts saved", err != nullptr);
+}
+
+static void handleDisplay() {
+  String bright = server.arg("bright");
+  int32_t oldTz = settingsUtcOffsetSec();
+  const char* err = settingsApplyDisplay(
+      server.hasArg("map"), bright.length() ? bright.c_str() : nullptr, server.hasArg("azoom"),
+      server.arg("clk").c_str(), server.arg("clkf").c_str(), server.arg("clkt").c_str(),
+      server.hasArg("c12"), server.arg("tz").c_str());
+  if (!err && settingsUtcOffsetSec() != oldTz) netSetClock();  // new time zone
+  handleRoot(err ? err : "Display saved", err != nullptr);
 }
 
 static void handleLdr() {
@@ -303,6 +340,7 @@ void webBegin() {
   server.on("/save", HTTP_POST, []() { if (authorized()) handleSave(); });
   server.on("/password", HTTP_POST, []() { if (authorized()) handlePassword(); });
   server.on("/alerts", HTTP_POST, []() { if (authorized()) handleAlerts(); });
+  server.on("/display", HTTP_POST, []() { if (authorized()) handleDisplay(); });
   server.on("/ldr", HTTP_POST, []() { if (authorized()) handleLdr(); });
   server.on("/restart", HTTP_POST, []() {
     if (!authorized()) return;

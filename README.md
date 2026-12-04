@@ -35,6 +35,14 @@ Layout of the main screen:
   (purple) and **helicopters** (yellow). Military, rare and helicopter traffic also
   get a coloured box on the radar. All of it is set up on the settings page.
 - **Automatic brightness** – uses the light sensor on the front of the board.
+- **Where to look** – for every plane, the direction and angle above the horizon
+  from your spot (e.g. "NE, 35 deg up"), allowing for the curve of the Earth. Shown
+  on the Flight page and in the alert banners.
+- **Night clock** – a big clock with the date and the nearest plane, shown at night
+  (dimmed) and/or when the sky is empty. Time comes from the internet in your time
+  zone (found automatically, including summer time). Tap to see the radar for a minute.
+- **Auto-zoom** – the radar zooms to fit the five nearest planes. Tap the range in
+  the side panel to switch it on or off.
 - **Smooth motion** – positions are dead-reckoned between fetches, so planes glide
   instead of jumping every refresh.
 - **List view** – nearest flights sorted by distance: callsign, type, altitude,
@@ -42,9 +50,10 @@ Layout of the main screen:
 - **Detail view** – tap any plane for three pages (tap the page to flip):
   - **Flight**: flight number, airline, route with airport names, a progress bar,
     distance to go and time remaining, altitude, climb/descent, speed, heading,
-    squawk, registration and model.
+    distance, where to look, registration and model.
   - **Data**: airspeed, true airspeed, Mach, GPS altitude, autopilot altitude,
-    heading and modes, wind, outside temperature, data source, signal, last heard.
+    heading and modes, wind, outside temperature, squawk, data source and signal,
+    last heard.
   - **Aircraft**: a photo (with the photographer's name), manufacturer, model,
     owner, country, category and military flag.
 - **Emergencies** – squawk 7500/7600/7700 aircraft blink red.
@@ -177,7 +186,8 @@ From there you can:
   the tracker);
 - choose which **alerts** you want, how close "overhead" is, and your own list of
   rare aircraft types;
-- turn the map on or off and set the brightness (or automatic);
+- turn the map and auto-zoom on or off, set the brightness (or automatic), and
+  choose when the night clock appears, its hours, 12/24-hour format and time zone;
 - **calibrate the light sensor**: press "It's bright now" in daylight and "It's
   dark now" in a dark room (or with a finger over the sensor);
 - see whether data is coming in, free memory, restart, change the password, or
@@ -220,6 +230,8 @@ domain. To refresh them run `python3 tools/build_mapdata.py` (needs
 | Radar | `AUTO` / `%` button | brightness: automatic → 100% → 60% → 30% → 10% |
 | Radar | the alert banner | open that plane |
 | Radar | `FLIGHTS` (top of side panel) | show the settings page address and login |
+| Radar | the range (`range 40nm` / `AUTO 40nm`) | auto-zoom on/off (`+`/`-` switch back to manual) |
+| Night clock | anywhere | show the radar for a minute |
 | List | a row | open its details |
 | List | `UP` / `DOWN` | page through the list |
 | Detail | the page, or `PAGE` | flip between Flight / Data / Aircraft |

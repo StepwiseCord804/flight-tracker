@@ -42,17 +42,24 @@ void setup() {
   settingsConnectWifi(portal, uiShowPortal);
   logMem("wifi");
 
-  if (!settings.locSet) {
-    uiSplash("Finding your location", "from your internet connection...");
-    float la, lo;
-    if (netGeolocate(la, lo, settings.locCity, sizeof(settings.locCity))) {
+  // Location (unless entered by hand) and time zone, from the internet connection
+  uiSplash(settings.locSet ? "Setting the clock" : "Finding your location",
+           "from your internet connection...");
+  float la, lo;
+  int32_t off = INT32_MIN;
+  char city[32];
+  if (netGeolocate(la, lo, city, sizeof(city), off)) {
+    if (!settings.locSet) {
       settings.lat = la;  // remembered in case the lookup fails next time
       settings.lon = lo;
-      settingsSave();
-    } else {
-      Serial.println("[geo] lookup failed, using last known location");
+      strlcpy(settings.locCity, city, sizeof(settings.locCity));
     }
+    if (off != INT32_MIN) settings.tzAutoSec = off;
+    settingsSave();
+  } else {
+    Serial.println("[geo] lookup failed, using last known location and time zone");
   }
+  netSetClock();
 
   bool mapOk = mapBegin(mapdata_start, mapdata_end - mapdata_start, settings.lat, settings.lon,
                         settings.radiusNm);

@@ -22,6 +22,13 @@ void settingsLoad() {
   settings.zoomIdx = prefs.getUChar("zoom", 255);
   String src = prefs.getString("source", DEFAULT_SOURCE);
   settings.showMap = prefs.getBool("map", SHOW_MAP_DEFAULT);
+  settings.autoZoom = prefs.getBool("azoom", false);
+  settings.clockMode = prefs.getUChar("clk", DEFAULT_CLOCK_MODE);
+  settings.clockFrom = prefs.getUChar("clkf", DEFAULT_CLOCK_FROM);
+  settings.clockTo = prefs.getUChar("clkt", DEFAULT_CLOCK_TO);
+  settings.clock12h = prefs.getBool("clk12", false);
+  settings.tzMinutes = prefs.getShort("tz", TZ_AUTO);
+  settings.tzAutoSec = prefs.getInt("tzauto", 0);
   settings.ldrBright = prefs.getUShort("ldrb", LDR_DEFAULT_BRIGHT);
   settings.ldrDark = prefs.getUShort("ldrd", LDR_DEFAULT_DARK);
   settings.alerts = prefs.getUChar("alerts", DEFAULT_ALERTS);
@@ -48,6 +55,13 @@ void settingsSave() {
   prefs.putUChar("zoom", settings.zoomIdx);
   prefs.putString("source", settings.source);
   prefs.putBool("map", settings.showMap);
+  prefs.putBool("azoom", settings.autoZoom);
+  prefs.putUChar("clk", settings.clockMode);
+  prefs.putUChar("clkf", settings.clockFrom);
+  prefs.putUChar("clkt", settings.clockTo);
+  prefs.putBool("clk12", settings.clock12h);
+  prefs.putShort("tz", settings.tzMinutes);
+  prefs.putInt("tzauto", settings.tzAutoSec);
   prefs.putUShort("ldrb", settings.ldrBright);
   prefs.putUShort("ldrd", settings.ldrDark);
   prefs.putUChar("alerts", settings.alerts);
@@ -170,12 +184,37 @@ const char* settingsApply(const char* lat, const char* lon, const char* radius,
   return nullptr;
 }
 
+int32_t settingsUtcOffsetSec() {
+  return settings.tzMinutes != TZ_AUTO ? settings.tzMinutes * 60 : settings.tzAutoSec;
+}
+
+const char* settingsApplyDisplay(bool showMap, const char* brightness, bool autoZoom,
+                                 const char* clockMode, const char* clockFrom,
+                                 const char* clockTo, bool clock12h, const char* tz) {
+  double br = settings.brightness, mode, from, to, tzh = 0;
+  if (brightness && !parseNum(brightness, 0, 255, br)) return "Brightness must be 0 (auto) to 255";
+  if (!parseNum(clockMode, 0, 3, mode)) return "Pick when to show the night clock";
+  if (!parseNum(clockFrom, 0, 23, from) || !parseNum(clockTo, 0, 23, to))
+    return "Night hours must be 0 to 23";
+  bool tzAuto = !tz || !*tz || !strcasecmp(tz, "auto");
+  if (!tzAuto && !parseNum(tz, -12, 14, tzh)) return "Time zone must be auto, or hours from UTC like -5 or 5.5";
+  settings.showMap = showMap;
+  settings.brightness = (uint8_t)br;
+  settings.autoZoom = autoZoom;
+  settings.clockMode = (uint8_t)mode;
+  settings.clockFrom = (uint8_t)from;
+  settings.clockTo = (uint8_t)to;
+  settings.clock12h = clock12h;
+  settings.tzMinutes = tzAuto ? TZ_AUTO : (int16_t)lround(tzh * 60);
+  settingsSave();
+  return nullptr;
+}
+
 const char* settingsApplyAlerts(uint8_t alerts, const char* overheadNm, const char* overheadMaxFt,
-                                const char* rareTypes, bool showMap, const char* brightness) {
-  double nm, ft, br = settings.brightness;
+                                const char* rareTypes) {
+  double nm, ft;
   if (!parseNum(overheadNm, 1, 20, nm)) return "Overhead distance must be 1 to 20 nm";
   if (!parseNum(overheadMaxFt, 1000, 45000, ft)) return "Overhead altitude must be 1000 to 45000 ft";
-  if (brightness && !parseNum(brightness, 0, 255, br)) return "Brightness must be 0 (auto) to 255";
   // Normalise the type list: upper case, comma separated, no spaces
   char types[sizeof(settings.rareTypes)];
   size_t n = 0;
@@ -191,8 +230,6 @@ const char* settingsApplyAlerts(uint8_t alerts, const char* overheadNm, const ch
   settings.overheadNm = (uint8_t)nm;
   settings.overheadMaxFt = (uint16_t)ft;
   strlcpy(settings.rareTypes, types, sizeof(settings.rareTypes));
-  settings.showMap = showMap;
-  settings.brightness = (uint8_t)br;
   settingsSave();
   return nullptr;
 }

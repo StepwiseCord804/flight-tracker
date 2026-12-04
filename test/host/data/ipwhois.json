@@ -1,0 +1,38 @@
+{
+    "ip": "160.79.106.130",
+    "success": true,
+    "type": "IPv4",
+    "continent": "North America",
+    "continent_code": "NA",
+    "country": "United States",
+    "country_code": "US",
+    "region": "California",
+    "region_code": "CA",
+    "city": "San Francisco",
+    "latitude": 37.774926,
+    "longitude": -122.4194208,
+    "is_eu": false,
+    "postal": "94119",
+    "calling_code": "1",
+    "capital": "Washington D.C.",
+    "borders": "CA,MX",
+    "flag": {
+        "img": "https://cdn.ipwhois.io/flags/us.svg",
+        "emoji": "🇺🇸",
+        "emoji_unicode": "U+1F1FA U+1F1F8"
+    },
+    "connection": {
+        "asn": 396982,
+        "org": "Anthropic, PBC",
+        "isp": "Google LLC",
+        "domain": "anthropic.com"
+    },
+    "timezone": {
+        "id": "America/Los_Angeles",
+        "abbr": "PST",
+        "is_dst": false,
+        "offset": -28800,
+        "utc": "-08:00"
+    },
+    "readme": "https://ipwhois.io/docs"
+}

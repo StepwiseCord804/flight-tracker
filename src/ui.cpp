@@ -35,7 +35,10 @@ static TFT_eSPI tft;
 static SPIClass touchSpi(VSPI);
 static XPT2046_Touchscreen ts(XPT2046_CS, XPT2046_IRQ);
 
-enum View { V_RADAR, V_LIST, V_DETAIL };
+enum View { V_RADAR, V_LIST, V_DETAIL, V_CLOCK };
+static bool clockNight = false;     // night clock is up because it's night (dim it)
+static uint32_t lastPlaneMs = 0;    // last time any plane was in range
+static uint32_t clockWakeUntil = 0; // a tap keeps the clock away until then
 static View view = V_RADAR;
 static bool viewDirty = true;     // full redraw needed
 static AircraftList list;         // local copy of net data
@@ -99,6 +102,54 @@ static void currentPos(const Aircraft& a, float& lat, float& lon) {
 }
 
 static float rangeNm() { return ZOOM_LEVELS_NM[zoomIdx]; }
+
+// Auto-zoom: smallest range that fits the AUTOZOOM_PLANES nearest airborne
+// planes. Zooms out at once, but only zooms in once two fetches agree, so it
+// doesn't pump in and out.
+static void autoZoomUpdate(bool now = false) {
+  static int pending = -1;
+  if (!settings.autoZoom || !zoomCount) return;
+  float far = -1;
+  int n = 0;
+  for (int i = 0; i < list.count && n < AUTOZOOM_PLANES; i++)  // list is nearest first
+    if (!list.ac[i].onGround) { far = list.ac[i].distNm; n++; }
+  int target = zoomCount - 1;
+  if (n > 0)
+    for (int z = 0; z < zoomCount; z++)
+      if (ZOOM_LEVELS_NM[z] * 0.85f >= far) { target = z; break; }
+  if (target > zoomIdx || now || target == pending) {
+    zoomIdx = target;
+    pending = -1;
+  } else if (target < zoomIdx) {
+    pending = target;
+  } else {
+    pending = -1;
+  }
+}
+
+// Where to look from home: compass direction and angle above the horizon,
+// allowing for the curve of the Earth (which hides distant low planes).
+static bool lookAngle(const Aircraft& a, float& bearing, float& elevDeg) {
+  if (!a.hasAlt || a.onGround) return false;
+  float lat, lon;
+  currentPos(a, lat, lon);
+  float dFt = geo::distanceNm(settings.lat, settings.lon, lat, lon) * 6076.12f;
+  bearing = geo::bearingDeg(settings.lat, settings.lon, lat, lon);
+  float hFt = a.altGeomFt != INT32_MIN ? a.altGeomFt : a.altFt;  // GPS height is closer to true
+  const float EARTH_FT = 20.9e6f;
+  float drop = dFt * dFt / (2 * EARTH_FT);
+  elevDeg = atan2f(hFt - drop, dFt) * geo::RAD2DEG;
+  return true;
+}
+
+// e.g. "NE, 35 deg up" (the fonts have no degree sign)
+static void fmtLook(const Aircraft& a, char* buf, size_t len, bool comma = true) {
+  float b, e;
+  if (!lookAngle(a, b, e)) snprintf(buf, len, "-");
+  else if (e >= 80) snprintf(buf, len, "straight up");
+  else if (e < 0.5f) snprintf(buf, len, "%s%s below horizon", geo::compass(b), comma ? "," : "");
+  else snprintf(buf, len, "%s%s %d deg up", geo::compass(b), comma ? "," : "", (int)roundf(e));
+}
 
 // Returns false if outside the radar circle.
 // East/north offset of a position from home, in nautical miles.
@@ -201,6 +252,7 @@ static void updateBacklight() {
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     target = AUTO_BRIGHT_MIN + (AUTO_BRIGHT_MAX - AUTO_BRIGHT_MIN) * t * t;  // eyes are logarithmic-ish
   }
+  if (view == V_CLOCK && clockNight && target > CLOCK_MAX_BRIGHT) target = CLOCK_MAX_BRIGHT;
   backlight += (target - backlight) * (settings.brightness ? 1.0f : 0.15f);  // glide when automatic
   setBacklight((uint8_t)roundf(backlight));
 }
@@ -369,13 +421,15 @@ static bool alertText(char* l1, size_t n1, char* l2, size_t n2) {
       snprintf(l1, n1, "%s overhead in %ds", a.label(), (int)secs);
     else
       snprintf(l1, n1, "%s overhead now", a.label());
-    snprintf(l2, n2, "%s  %s ft  passes %.1f nm away", a.type[0] ? a.type : "", alt,
-             closestApproach(a, secs, nm) ? nm : a.distNm);
+    char look[24];
+    fmtLook(a, look, sizeof(look), false);
+    snprintf(l2, n2, "%s %s ft  look %s", a.type[0] ? a.type : "", alt, look);
   } else {
     snprintf(l1, n1, "%s  %s", alertName(alert.kind), a.label());
-    char d[8];
+    char d[8], look[24];
     fmtDist(a.distNm, d, sizeof(d));
-    snprintf(l2, n2, "%s  %s ft  %s nm %s", a.type[0] ? a.type : "", alt, d, geo::compass(a.bearing));
+    fmtLook(a, look, sizeof(look), false);
+    snprintf(l2, n2, "%s %s ft %snm, look %s", a.type[0] ? a.type : "", alt, d, look);
   }
   return true;
 }
@@ -785,7 +839,8 @@ static void drawPanelDynamic() {
   tft.drawString(buf, PX + 4, 19, 4);
 
   tft.setTextColor(C_DIM, C_PANEL);
-  snprintf(buf, sizeof(buf), "range %dnm", (int)rangeNm());
+  if (settings.autoZoom) tft.setTextColor(C_ACCENT, C_PANEL);
+  snprintf(buf, sizeof(buf), settings.autoZoom ? "AUTO %dnm" : "range %dnm", (int)rangeNm());
   tft.drawString(buf, PX + 4, 45, 1);
 
   // Nearest aircraft
@@ -851,13 +906,23 @@ static void showSettingsAddress() {
 }
 
 static void radarTap(int x, int y) {
-  if (x >= PX && y < 60) {  // tap the FLIGHTS header
+  if (x >= PX && y < 40) {  // tap the FLIGHTS header
     showSettingsAddress();
     return;
   }
+  if (x >= PX && y < 60) {  // tap the range: auto-zoom on/off
+    settings.autoZoom = !settings.autoZoom;
+    settingsSave();
+    if (settings.autoZoom) autoZoomUpdate(true);
+    drawPanelDynamic();
+    return;
+  }
   if (x >= PX) {
-    if (inRect(x, y, PX, BTN_ZOOM_Y, PW / 2, BTN_H) && zoomIdx > 0) zoomIdx--;
-    else if (inRect(x, y, PX + PW / 2, BTN_ZOOM_Y, PW / 2, BTN_H)) {
+    bool plus = inRect(x, y, PX, BTN_ZOOM_Y, PW / 2, BTN_H);
+    bool minus = inRect(x, y, PX + PW / 2, BTN_ZOOM_Y, PW / 2, BTN_H);
+    if ((plus || minus) && settings.autoZoom) settings.autoZoom = false;  // back to manual
+    if (plus && zoomIdx > 0) zoomIdx--;
+    else if (minus) {
       if (zoomIdx + 1 < zoomCount) zoomIdx++;
       else {  // already showing the whole fetch radius
         char title[24], ip[40];
@@ -1042,7 +1107,12 @@ static void drawPhoto(const uint8_t* jpg, size_t len) {
   TJpgDec.getJpgSize(&w, &h, jpg, len);
   int ox = w < PH_W ? (PH_W - w) / 2 : 0, oy = h < PH_H ? (PH_H - h) / 2 : 0;
   tft.fillRect(PH_X, PH_Y, PH_W, PH_H, C_BG);
-  TJpgDec.drawJpg(PH_X + ox, PH_Y + oy, jpg, len);
+  if (TJpgDec.drawJpg(PH_X + ox, PH_Y + oy, jpg, len) != JDR_OK) {
+    tft.fillRect(PH_X, PH_Y, PH_W, PH_H, C_BG);
+    tft.setTextDatum(MC_DATUM);
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString("Can't show this photo", PH_X + PH_W / 2, PH_Y + PH_H / 2, 2);
+  }
 }
 
 // Draws text cut to fit maxW pixels ("..." added), padding the rest of the
@@ -1259,9 +1329,10 @@ static void drawPageFlight(const Aircraft& a, const DetailInfo& d) {
   else snprintf(buf, sizeof(buf), "%03d %s", (int)roundf(a.track) % 360, geo::compass(a.track));
   field(c1, r2, "HEADING", buf);
   fmtDist(a.distNm, b2, sizeof(b2));
-  snprintf(buf, sizeof(buf), "%s nm %s", b2, geo::compass(a.bearing));
-  field(c2, r2, "FROM YOU", buf);
-  field(c3, r2, "SQUAWK", a.squawk[0] ? a.squawk : "-", a.emergency ? TFT_RED : TFT_WHITE);
+  snprintf(buf, sizeof(buf), "%s nm", b2);
+  field(c2, r2, "DISTANCE", buf);
+  fmtLook(a, buf, sizeof(buf));
+  field(c3, r2, "LOOK", buf, C_ACCENT);
 
   field(c1, r3, "REGISTRATION", a.reg[0] ? a.reg : "-");
   // Full aircraft name from adsbdb (e.g. "Airbus A320-214"); the type code
@@ -1316,9 +1387,10 @@ static void drawPageData(const Aircraft& a) {
     if (a.navModes & m.bit) { if (buf[0]) strlcat(buf, " ", sizeof(buf)); strlcat(buf, m.name, sizeof(buf)); }
   field(c3, r3, "AUTOPILOT MODES", buf[0] ? buf : "-", C_ACCENT);
 
-  field(c1, r4, "DATA SOURCE", sourceName(a.source));
-  if (a.rssi) snprintf(buf, sizeof(buf), "%d dBFS", a.rssi); else strcpy(buf, "-");
-  field(c2, r4, "SIGNAL", buf);
+  field(c1, r4, "SQUAWK", a.squawk[0] ? a.squawk : "-", a.emergency ? TFT_RED : TFT_WHITE);
+  if (a.rssi) snprintf(buf, sizeof(buf), "%s %d dB", sourceName(a.source), a.rssi);
+  else snprintf(buf, sizeof(buf), "%s", sourceName(a.source));
+  field(c2, r4, "SOURCE, SIGNAL", buf);
   drawLastHeard(a, c3, r4);
 
   putText("Values only appear if the aircraft broadcasts them.", 8, 202, 1, C_DIM, SCR_W - 16);
@@ -1342,8 +1414,17 @@ static void drawPageAircraft(const Aircraft& a, const DetailInfo& d) {
       int code = 0;
       if (ps == PHOTO_FAILED) netPhoto(a.hex, f ? f->photoUrl : "", nullptr, &code);
       if (!d.haveFrame || ps == PHOTO_LOADING) strcpy(msg, "Loading photo...");
-      else if (ps == PHOTO_FAILED && code == -2) strcpy(msg, "Skipped: low memory");
-      else if (ps == PHOTO_FAILED) snprintf(msg, sizeof(msg), "Photo failed (%d)", code);
+      else if (ps == PHOTO_FAILED) {
+        switch (code) {
+          case PHOTO_ERR_LOW_MEMORY: strcpy(msg, "Skipped: low memory"); break;
+          case PHOTO_ERR_NO_MEMORY: strcpy(msg, "Out of memory"); break;
+          case PHOTO_ERR_TOO_BIG: strcpy(msg, "Photo too big"); break;
+          case PHOTO_ERR_CUT_OFF: strcpy(msg, "Download cut off"); break;
+          case PHOTO_ERR_NOT_JPEG: strcpy(msg, "Not a usable JPEG"); break;
+          case PHOTO_ERR_PROGRESSIVE: strcpy(msg, "Format not supported"); break;
+          default: snprintf(msg, sizeof(msg), "Photo failed (%d)", code);
+        }
+      }
       else strcpy(msg, "No photo on file");
       tft.setTextDatum(MC_DATUM);
       tft.setTextColor(C_DIM, C_BG);
@@ -1458,6 +1539,88 @@ static void detailTap(int x, int y) {
 }
 
 // ---------------------------------------------------------------------------
+// Night clock
+// ---------------------------------------------------------------------------
+static bool isNightNow() {
+  struct tm t;
+  if (!getLocalTime(&t, 0)) return false;  // clock not set yet
+  int h = t.tm_hour, f = settings.clockFrom, to = settings.clockTo;
+  if (f == to) return false;
+  return f < to ? (h >= f && h < to) : (h >= f || h < to);
+}
+
+static bool clockWanted() {
+  if (!settings.clockMode || (int32_t)(millis() - clockWakeUntil) < 0) return false;
+  clockNight = (settings.clockMode & 1) && isNightNow();
+  bool empty = (settings.clockMode & 2) && millis() - lastPlaneMs > CLOCK_EMPTY_MIN * 60000UL;
+  return clockNight || empty;
+}
+
+static void drawClock(bool full) {
+  if (full) tft.fillScreen(C_BG);
+  const uint16_t col = clockNight ? scale565(C_ACCENT, 0.55f) : C_ACCENT;
+  const uint16_t dim = clockNight ? scale565(C_DIM, 0.7f) : C_DIM;
+  struct tm t;
+  bool ok = getLocalTime(&t, 0);
+  char hm[8], buf[64];
+  if (!ok) strcpy(hm, "--:--");
+  else if (settings.clock12h) snprintf(hm, sizeof(hm), "%d:%02d", t.tm_hour % 12 ? t.tm_hour % 12 : 12, t.tm_min);
+  else snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
+
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(col, C_BG);
+  tft.setTextPadding(SCR_W - 40);
+  tft.drawString(hm, SCR_W / 2 - (settings.clock12h ? 14 : 0), 76, 8);
+  tft.setTextPadding(0);
+  if (settings.clock12h) {
+    int w = tft.textWidth(hm, 8);
+    tft.setTextDatum(TL_DATUM);
+    tft.setTextColor(col, C_BG);
+    tft.drawString(ok && t.tm_hour >= 12 ? "PM" : "AM", SCR_W / 2 - 14 + w / 2 + 6, 48, 4);
+  }
+
+  if (ok) strftime(buf, sizeof(buf), "%A %e %B", &t);
+  else strcpy(buf, "Setting the clock...");
+  putText(buf, SCR_W / 2, 140, 4, dim, SCR_W - 16, MC_DATUM);
+
+  // Planes summary
+  int airborne = 0;
+  for (int i = 0; i < list.count; i++) airborne += !list.ac[i].onGround;
+  if (airborne == 1) strcpy(buf, "1 plane nearby");
+  else snprintf(buf, sizeof(buf), "%d planes nearby", airborne);
+  putText(buf, SCR_W / 2, 176, 2, dim, SCR_W - 16, MC_DATUM);
+  buf[0] = 0;
+  for (int i = 0; i < list.count; i++) {
+    const Aircraft& a = list.ac[i];
+    if (a.onGround) continue;
+    char alt[16], d[8];
+    fmtAlt(a, alt, sizeof(alt), true);
+    fmtDist(a.distNm, d, sizeof(d));
+    snprintf(buf, sizeof(buf), "Nearest: %s, %s nm %s, %s ft", a.label(), d, geo::compass(a.bearing), alt);
+    break;
+  }
+  putText(buf, SCR_W / 2, 196, 2, dim, SCR_W - 16, MC_DATUM);
+
+  // Alert, if any
+  char l1[48], l2[64];
+  if (alertText(l1, sizeof(l1), l2, sizeof(l2))) {
+    uint16_t bg = alertColor(alert.kind);
+    tft.fillRect(0, 214, SCR_W, 26, bg);
+    tft.setTextDatum(ML_DATUM);
+    tft.setTextColor(TFT_WHITE, bg);
+    tft.drawString(l1, 6, 227, 2);
+  } else {
+    tft.fillRect(0, 214, SCR_W, 26, C_BG);
+  }
+}
+
+static void clockTap() {
+  clockWakeUntil = millis() + CLOCK_WAKE_SEC * 1000UL;
+  view = V_RADAR;
+  viewDirty = true;
+}
+
+// ---------------------------------------------------------------------------
 // Touch
 // ---------------------------------------------------------------------------
 static bool readTouch(int& x, int& y) {
@@ -1492,11 +1655,13 @@ static void handleTouch() {
       viewDirty = true;
       return;
     }
+    if (settings.clockMode) clockWakeUntil = millis() + CLOCK_WAKE_SEC * 1000UL;  // still using it
     View before = view;
     switch (view) {
       case V_RADAR: radarTap(x, y); break;
       case V_LIST: listTap(x, y); break;
       case V_DETAIL: detailTap(x, y); break;
+      case V_CLOCK: clockTap(); return;
     }
     if (view == V_DETAIL && before != V_DETAIL) {
       detailBack = before;
@@ -1557,6 +1722,7 @@ void uiBegin() {
     Serial.println("[ui] sprite alloc failed, using direct drawing");
   }
 
+  lastPlaneMs = millis();  // don't start in "empty sky" mode
   // Zoom levels that fit inside the fetch radius
   zoomCount = 0;
   for (uint16_t z : ZOOM_LEVELS_NM) {
@@ -1610,11 +1776,24 @@ void uiLoop() {
   }
 
   bool fresh = netGetAircraft(list);
-  if (fresh) updateTrails();
+  if (fresh) {
+    updateTrails();
+    autoZoomUpdate();
+    if (list.count) lastPlaneMs = millis();
+  }
   if (fresh && listScroll >= list.count) listScroll = 0;
   checkAlerts();
   updateLed();
   updateBacklight();
+
+  // Night clock: switch to it / back once a second
+  static uint32_t lastClockCheck = 0;
+  if (millis() - lastClockCheck >= 1000) {
+    lastClockCheck = millis();
+    bool want = clockWanted();
+    if (want && view != V_CLOCK) { view = V_CLOCK; viewDirty = true; }
+    else if (!want && view == V_CLOCK) { view = V_RADAR; viewDirty = true; }
+  }
 
   static uint32_t lastPanel = 0, lastFrame = 0;
   uint32_t now = millis();
@@ -1660,6 +1839,14 @@ void uiLoop() {
       if (detailClear || now - lastPanel >= 200) {  // poll lookups ~5x/s
         lastPanel = now;
         drawDetail();
+      }
+      break;
+
+    case V_CLOCK:
+      if (viewDirty || now - lastPanel >= 1000) {
+        drawClock(viewDirty);
+        viewDirty = false;
+        lastPanel = now;
       }
       break;
   }

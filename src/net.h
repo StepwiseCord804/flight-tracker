@@ -51,6 +51,15 @@ struct AirframeInfo {
 };
 
 enum PhotoState : uint8_t { PHOTO_NONE, PHOTO_LOADING, PHOTO_READY, PHOTO_FAILED };
+// Photo error codes (besides HTTP status codes and negative HTTPClient errors)
+enum : int {
+  PHOTO_ERR_LOW_MEMORY = 1001,  // skipped: not enough free memory to try
+  PHOTO_ERR_NO_MEMORY,          // couldn't reserve the buffer
+  PHOTO_ERR_TOO_BIG,
+  PHOTO_ERR_CUT_OFF,            // connection dropped part way
+  PHOTO_ERR_NOT_JPEG,           // downloaded, but not a complete JPEG
+  PHOTO_ERR_PROGRESSIVE,        // progressive JPEG: the board's decoder can't do those
+};
 
 void netBegin();
 // Smallest amount of the network task's stack that has stayed unused (bytes).
@@ -59,7 +68,10 @@ uint32_t netStackFree();
 // Approximate location of this internet connection (IP geolocation via
 // ipapi.co, falling back to ipwho.is). Usually within a few miles.
 // Blocking; call once after WiFi connects.
-bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen);
+// utcOffsetSec gets the local time offset (INT32_MIN if the answer had none).
+bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen, int32_t& utcOffsetSec);
+// (Re)starts network time with the current time zone (settingsUtcOffsetSec()).
+void netSetClock();
 // Copies the latest aircraft list into out if it is newer than out.version.
 // Returns true if out was updated.
 bool netGetAircraft(AircraftList& out);

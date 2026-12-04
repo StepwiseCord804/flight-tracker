@@ -250,3 +250,30 @@ int parsePhotoJson(Stream& s, char* url, size_t urlLen, char* by, size_t byLen) 
   copyTrim(by, byLen, doc["data"][0]["photographer"] | "");
   return 1;
 }
+
+int parseGeoJson(Stream& s, float& lat, float& lon, char* city, size_t cityLen, int32_t& utcOffsetSec) {
+  JsonDocument filter;
+  filter["latitude"] = true;
+  filter["longitude"] = true;
+  filter["city"] = true;
+  filter["utc_offset"] = true;  // ipapi.co: "-0800"
+  filter["timezone"] = true;    // ipwho.is: {"offset": -28800, ...}; ipapi.co: a name
+  JsonDocument doc;
+  if (deserializeJson(doc, s, DeserializationOption::Filter(filter))) return -1;
+  if (!doc["latitude"].is<float>() || !doc["longitude"].is<float>()) return 0;
+  float la = doc["latitude"], lo = doc["longitude"];
+  if (la == 0 && lo == 0) return 0;
+  lat = la;
+  lon = lo;
+  copyTrim(city, cityLen, doc["city"] | "");
+
+  utcOffsetSec = INT32_MIN;
+  const char* off = doc["utc_offset"] | "";
+  if ((off[0] == '+' || off[0] == '-') && strlen(off) >= 5) {
+    int hh = (off[1] - '0') * 10 + (off[2] - '0'), mm = (off[3] - '0') * 10 + (off[4] - '0');
+    utcOffsetSec = (off[0] == '-' ? -1 : 1) * (hh * 3600 + mm * 60);
+  } else if (doc["timezone"]["offset"].is<int>()) {
+    utcOffsetSec = doc["timezone"]["offset"].as<int32_t>();
+  }
+  return 1;
+}

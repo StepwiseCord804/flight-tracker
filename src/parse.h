@@ -23,5 +23,10 @@ int parseAirframeJson(Stream& s, AirframeInfo& out);
 // airport-data.com photo lookup (api/ac_thumb.json). Same return values.
 int parsePhotoJson(Stream& s, char* url, size_t urlLen, char* by, size_t byLen);
 
+// IP geolocation (ipapi.co or ipwho.is). Returns 1 with lat/lon (and city,
+// and utcOffsetSec if the response has it, else INT32_MIN), 0 if the
+// response has no location (e.g. rate limited), -1 if it couldn't be parsed.
+int parseGeoJson(Stream& s, float& lat, float& lon, char* city, size_t cityLen, int32_t& utcOffsetSec);
+
 // Copies src into dst, stripping leading/trailing spaces.
 void copyTrim(char* dst, size_t len, const char* src);
