@@ -39,33 +39,63 @@ Layout of the main screen:
 
 ## Hardware
 
-Any **ESP32-2432S028R** "CYD". Two variants exist:
+Any **ESP32-2432S028R** "CYD". Two variants exist, with separate firmware:
 
-| Board | Build env |
-|---|---|
-| Original, one micro-USB port | `cyd` |
-| Newer, micro-USB **and** USB-C ports | `cyd2usb` |
+- **`cyd`**: the original, with one micro-USB port
+- **`cyd2usb`**: the newer one, with micro-USB **and** USB-C ports
 
-If the colours look inverted (black background shows white), flash the other env.
+If the colours look inverted (the black background shows as white), flash the other one.
 
 ## Flashing
 
-Install [PlatformIO](https://platformio.org/install) (VS Code extension or CLI), plug
-the board in, then:
+You don't need VS Code or any IDE. Pick one option.
+
+### Option A: from your browser (nothing to install)
+
+Ready-built firmware is in the [`firmware/`](firmware) folder:
+
+| Board | File |
+|---|---|
+| Original, one micro-USB port | [`firmware/cyd.bin`](firmware/cyd.bin) |
+| Newer, micro-USB **and** USB-C ports | [`firmware/cyd2usb.bin`](firmware/cyd2usb.bin) |
+
+1. Download the `.bin` for your board.
+2. Open the official Espressif web flasher, <https://espressif.github.io/esptool-js/>,
+   in **Chrome or Edge** (Firefox and Safari can't talk to USB serial ports).
+3. Plug the board in, set the baud rate to `460800`, click **Connect**, and pick the
+   board's serial port.
+4. Under **Flash Address** enter **`0x0`**, choose the `.bin` file, and click **Program**.
+5. When it finishes, press the board's **RST** button.
+
+If the port doesn't show up, install the board's USB driver: most CYDs use a
+[CH340](https://www.wch-ic.com/downloads/CH341SER_EXE.html) chip.
+If connecting fails, hold the **BOOT** button while clicking **Connect**.
+
+Flashing this way wipes saved WiFi settings, so you'll go through setup again.
+
+### Option B: from the command line
+
+Install the PlatformIO command-line tool (needs Python 3):
+
+```bash
+pip install platformio
+```
+
+Then, from this folder, with the board plugged in:
 
 ```bash
 pio run -e cyd -t upload
 ```
 
+Use `-e cyd2usb` for the two-port board. To watch the log:
+
 ```bash
 pio device monitor
 ```
 
-All library dependencies (TFT_eSPI, XPT2046_Touchscreen, ArduinoJson, WiFiManager)
-are fetched automatically and TFT_eSPI is configured from `platformio.ini` — no
-`User_Setup.h` editing needed.
-
-If upload fails to connect, hold the **BOOT** button while it says `Connecting...`.
+Libraries are downloaded automatically and the display driver is configured in
+`platformio.ini`, so there are no files to edit. Every build also refreshes
+`firmware/cyd.bin` and `firmware/cyd2usb.bin`.
 
 ## First-time setup
 

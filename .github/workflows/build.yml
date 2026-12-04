@@ -26,6 +26,4 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: firmware
-          path: |
-            .pio/build/cyd/firmware.bin
-            .pio/build/cyd2usb/firmware.bin
+          path: firmware/*.bin
