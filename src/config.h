@@ -21,7 +21,15 @@
 // ---------------------------------------------------------------------------
 // Behaviour
 // ---------------------------------------------------------------------------
-#define MAX_AIRCRAFT         60     // nearest N aircraft are kept (memory!)
+// Nearest N aircraft kept (the rest of a big answer is dropped). Each one costs
+// ~455 bytes of RAM. On the CYD, 140 leaves ~100 KB free when a fetch starts
+// (HTTPS needs ~45-55 KB at its peak): don't raise it much further, or
+// fetches start failing with "No connect". The keychain's ESP32-S3 has more.
+#ifdef BOARD_AMOLED18
+#define MAX_AIRCRAFT         250
+#else
+#define MAX_AIRCRAFT         140
+#endif
 #define SHOW_GROUND_TRAFFIC  false  // planes/vehicles reporting "ground"
 #define RADAR_SWEEP          true   // rotating sweep line, planes light up as it passes
 #define SWEEP_SECONDS        6      // time for one full turn of the sweep
