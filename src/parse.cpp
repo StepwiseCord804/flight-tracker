@@ -263,3 +263,17 @@ int parseGeoJson(Stream& s, float& lat, float& lon, char* city, size_t cityLen, 
   }
   return 1;
 }
+
+int parseWifiLocJson(Stream& s, float& lat, float& lon, int32_t& accuracyM) {
+  JsonDocument filter;
+  filter["location"]["lat"] = true;
+  filter["location"]["lng"] = true;
+  filter["accuracy"] = true;
+  JsonDocument doc;
+  if (deserializeJson(doc, s, DeserializationOption::Filter(filter))) return -1;
+  if (!doc["location"]["lat"].is<float>() || !doc["location"]["lng"].is<float>()) return 0;
+  lat = doc["location"]["lat"];
+  lon = doc["location"]["lng"];
+  accuracyM = doc["accuracy"] | 100000;
+  return 1;
+}

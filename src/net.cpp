@@ -39,7 +39,12 @@ static void setError(const char* msg) {
 // ---------------------------------------------------------------------------
 class Request {
  public:
-  int get(const char* url) {
+  int get(const char* url) { return send(url, nullptr); }
+  // POST a JSON body.
+  int post(const char* url, const String& json) { return send(url, &json); }
+
+ private:
+  int send(const char* url, const String* postBody) {
     bool https = strncmp(url, "https:", 6) == 0;
     if (https) {
       secure.setInsecure();  // public, read-only data; skip CA bundle
@@ -57,13 +62,21 @@ class Request {
     http.addHeader("Accept", "application/json");
     const char* hdrs[] = {"Retry-After", "Transfer-Encoding"};
     http.collectHeaders(hdrs, 2);
-    int code = http.GET();
+    int code;
+    if (postBody) {
+      http.addHeader("Content-Type", "application/json");
+      code = http.POST(*postBody);
+    } else {
+      code = http.GET();
+    }
     if (code > 0) {
       bool chunked = http.header("Transfer-Encoding").indexOf("chunked") >= 0;
       body = new BodyStream(http.getStream(), chunked, STREAM_TIMEOUT_MS);
     }
     return code;
   }
+
+ public:
   Stream& stream() { return *body; }
   int size() { return http.getSize(); }
   bool connected() { return http.connected(); }
@@ -343,6 +356,45 @@ static const uint32_t NET_STACK = 16384;
 
 uint32_t netStackFree() {
   return netTaskHandle ? uxTaskGetStackHighWaterMark(netTaskHandle) : 0;
+}
+
+bool netWifiLocate(float& lat, float& lon, int32_t& accuracyM) {
+  // Scan (blocking, a few seconds) and send the strongest access points.
+  int n = WiFi.scanNetworks(false, false);
+  if (n <= 0) {
+    Serial.printf("[wifiloc] scan found nothing (%d)\n", n);
+    return false;
+  }
+  String body;
+  body.reserve(1400);
+  body = "{\"considerIp\":false,\"wifiAccessPoints\":[";
+  int used = 0;
+  bool taken[64] = {false};
+  for (int k = 0; k < 20 && k < n; k++) {
+    int best = -1;  // strongest one not used yet
+    for (int i = 0; i < n && i < 64; i++)
+      if (!taken[i] && (best < 0 || WiFi.RSSI(i) > WiFi.RSSI(best))) best = i;
+    if (best < 0) break;
+    taken[best] = true;
+    String ssid = WiFi.SSID(best);
+    if (ssid.endsWith("_nomap")) continue;  // owner opted out of location services
+    if (used++) body += ',';
+    body += "{\"macAddress\":\"" + WiFi.BSSIDstr(best) + "\",\"signalStrength\":" +
+            String(WiFi.RSSI(best)) + ",\"channel\":" + String(WiFi.channel(best)) + "}";
+  }
+  body += "]}";
+  WiFi.scanDelete();
+  if (used < 2) {
+    Serial.println("[wifiloc] fewer than 2 usable networks");
+    return false;
+  }
+  Request req;
+  int code = req.post("https://api.beacondb.net/v1/geolocate", body);
+  int r = code == 200 ? parseWifiLocJson(req.stream(), lat, lon, accuracyM) : 0;
+  Serial.printf("[wifiloc] %d networks -> HTTP %d, %s\n", used, code,
+                r == 1 ? "found" : "no position");
+  if (r == 1) Serial.printf("[wifiloc] %.5f, %.5f +-%ld m\n", lat, lon, (long)accuracyM);
+  return r == 1;
 }
 
 void netBegin() {

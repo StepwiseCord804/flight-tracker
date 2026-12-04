@@ -156,13 +156,32 @@ Libraries are downloaded automatically and the display driver is configured in
 2. A setup page opens (or browse to `http://192.168.4.1`). Tap **Configure WiFi**.
 3. Pick your network, enter the password, and fill in:
    - **Latitude / Longitude**: leave both **empty** and the tracker finds your
-     location automatically from your internet connection (usually within a few
-     miles). For an exact spot, right-click your home in Google Maps and copy the
-     two numbers in.
+     location automatically (see [Location](#location) below). For an exact spot,
+     right-click your home in Google Maps, copy the numbers and paste them into
+     Latitude (both numbers in one box is fine).
    - **Radius** in nautical miles (default 80).
    - **Refresh interval** in seconds (default 10).
    - **Source** (see below).
 4. Press **Save**. The board connects and starts tracking.
+
+## Location
+
+With latitude and longitude left empty, the tracker works out where it is each
+time it starts:
+
+1. **Nearby WiFi networks** – it scans the networks around it and asks
+   [beacondb.net](https://beacondb.net), a free, open WiFi-location database,
+   where they are. Where the database knows your area this is often accurate to
+   tens of metres. Only the networks' hardware addresses (BSSIDs) and signal
+   strengths are sent – no names or passwords – and networks whose name ends in
+   `_nomap` are skipped.
+2. **Your internet connection** – if that fails, it falls back to IP
+   geolocation (ipapi.co / ipwho.is), which is usually only town-level.
+
+The settings page shows which was used and how accurate it is. For a precise
+spot without the WiFi lookup, type your **address or postcode** into "Find an
+address" on the settings page (searched by your phone's browser on
+OpenStreetMap), or paste coordinates, then Save.
 
 ## Settings page
 

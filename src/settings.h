@@ -6,6 +6,8 @@ struct Settings {
   float lon;
   bool locSet;         // true: user entered lat/lon; false: detect automatically
   char locCity[32];    // place name from automatic detection (not saved)
+  char locMethod[20];  // how the automatic location was found (not saved)
+  int32_t locAccuracyM;  // its accuracy in metres, 0 if unknown (not saved)
   uint16_t radiusNm;
   uint16_t refreshSec;
   uint8_t brightness;  // 0 = automatic

@@ -26,5 +26,9 @@ int parseAirframeJson(Stream& s, AirframeInfo& out);
 // response has no location (e.g. rate limited), -1 if it couldn't be parsed.
 int parseGeoJson(Stream& s, float& lat, float& lon, char* city, size_t cityLen, int32_t& utcOffsetSec);
 
+// WiFi positioning answer (beacondb.net, Mozilla Location Service format).
+// Returns 1 with lat/lon/accuracy (metres), 0 if not found, -1 if unparseable.
+int parseWifiLocJson(Stream& s, float& lat, float& lon, int32_t& accuracyM);
+
 // Copies src into dst, stripping leading/trailing spaces.
 void copyTrim(char* dst, size_t len, const char* src);

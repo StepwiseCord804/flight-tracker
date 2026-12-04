@@ -60,6 +60,9 @@ uint32_t netStackFree();
 // Approximate location of this internet connection (IP geolocation via
 // ipapi.co, falling back to ipwho.is). Usually within a few miles.
 // Blocking; call once after WiFi connects.
+// More precise: scans nearby WiFi networks and asks beacondb.net where they
+// are (often within tens of metres). Blocking; returns false if unknown.
+bool netWifiLocate(float& lat, float& lon, int32_t& accuracyM);
 // utcOffsetSec gets the local time offset (INT32_MIN if the answer had none).
 bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen, int32_t& utcOffsetSec);
 // Copies the latest aircraft list into out if it is newer than out.version.

@@ -42,17 +42,30 @@ void setup() {
   settingsConnectWifi(portal, uiShowPortal);
   logMem("wifi");
 
-  // Location from the internet connection, unless it was entered by hand
+  // Location, unless it was entered by hand: nearby WiFi networks first
+  // (often within tens of metres), else the internet connection (town level).
   if (!settings.locSet) {
-    uiSplash("Finding your location", "from your internet connection...");
+    uiSplash("Finding your location", "from nearby WiFi networks...");
     float la, lo;
-    int32_t off;
-    if (netGeolocate(la, lo, settings.locCity, sizeof(settings.locCity), off)) {
-      settings.lat = la;  // remembered in case the lookup fails next time
+    int32_t acc = 0, off;
+    if (netWifiLocate(la, lo, acc) && acc <= WIFI_LOC_MAX_M) {
+      settings.lat = la;
       settings.lon = lo;
-      settingsSave();
+      settings.locAccuracyM = acc;
+      strlcpy(settings.locMethod, "nearby WiFi", sizeof(settings.locMethod));
+      settingsSave();  // remembered in case the lookup fails next time
     } else {
-      Serial.println("[geo] lookup failed, using last known location");
+      uiSplash("Finding your location", "from your internet connection...");
+      if (netGeolocate(la, lo, settings.locCity, sizeof(settings.locCity), off)) {
+        settings.lat = la;
+        settings.lon = lo;
+        settings.locAccuracyM = 0;
+        strlcpy(settings.locMethod, "internet address", sizeof(settings.locMethod));
+        settingsSave();
+      } else {
+        strlcpy(settings.locMethod, "last known", sizeof(settings.locMethod));
+        Serial.println("[geo] lookup failed, using last known location");
+      }
     }
   }
 
@@ -66,6 +79,7 @@ void setup() {
   char url[48], where[48];
   snprintf(url, sizeof(url), "Settings: http://%s", WiFi.localIP().toString().c_str());
   if (settings.locSet) snprintf(where, sizeof(where), "Centred on %.3f, %.3f", settings.lat, settings.lon);
+  else if (settings.locAccuracyM) snprintf(where, sizeof(where), "Location from WiFi, +-%ld m", (long)settings.locAccuracyM);
   else if (settings.locCity[0]) snprintf(where, sizeof(where), "Centred near %s", settings.locCity);
   else snprintf(where, sizeof(where), "Location not found - set it in Settings");
   uiSplash("Connected", where, url);

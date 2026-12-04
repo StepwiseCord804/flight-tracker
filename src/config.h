@@ -44,6 +44,10 @@
 #define AUTO_BRIGHT_MIN      10     // backlight level in the dark (0-255)
 #define AUTO_BRIGHT_MAX      255    // backlight level in bright light
 
+// Automatic location: use the WiFi-based position if it's at least this good
+// (metres), otherwise fall back to the internet-address lookup.
+#define WIFI_LOC_MAX_M       2000
+
 // Follow a plane: hold a finger on it this long
 #define FOLLOW_HOLD_MS       700
 

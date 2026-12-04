@@ -16,6 +16,8 @@ void settingsLoad() {
   bool isDefault = fabsf(settings.lat - DEFAULT_LAT) < 1e-4f && fabsf(settings.lon - DEFAULT_LON) < 1e-4f;
   settings.locSet = prefs.getBool("locset", !isDefault);
   settings.locCity[0] = 0;
+  settings.locMethod[0] = 0;
+  settings.locAccuracyM = 0;
   settings.radiusNm = prefs.getUShort("radius", DEFAULT_RADIUS_NM);
   settings.refreshSec = prefs.getUShort("refresh", DEFAULT_REFRESH_SEC);
   settings.brightness = prefs.getUChar("bright", DEFAULT_BRIGHTNESS);
@@ -138,6 +140,16 @@ static bool parseNum(const char* s, double lo, double hi, double& out) {
 
 const char* settingsApply(const char* lat, const char* lon, const char* radius,
                           const char* refresh, const char* source, const char* brightness) {
+  // "51.47005, -0.45432" pasted into the latitude box (as Google Maps copies it)
+  char latBuf[40], lonBuf[24];
+  if (lat && strchr(lat, ',') && (!lon || !*lon)) {
+    strlcpy(latBuf, lat, sizeof(latBuf));
+    char* c = strchr(latBuf, ',');
+    *c = 0;
+    strlcpy(lonBuf, c + 1, sizeof(lonBuf));
+    lat = latBuf;
+    lon = lonBuf;
+  }
   double la = settings.lat, lo = settings.lon, r, rf, br = settings.brightness;
   auto blank = [](const char* s) {
     if (!s) return true;

@@ -112,13 +112,18 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   char buf[64];
   if (st.lastOkMs) snprintf(buf, sizeof(buf), "%lus ago", (millis() - st.lastOkMs) / 1000);
   else strcpy(buf, "not yet");
-  snprintf(buf, sizeof(buf), "%.4f, %.4f", settings.lat, settings.lon);
-  b += "<tr><td>Centred on</td><td>" + String(buf) + "<br><small>" +
-       (settings.locSet ? String("entered by you")
-                        : "automatic" + (settings.locCity[0] ? ", near " + esc(settings.locCity) : String())) +
-       "</small></td></tr>";
   b += "<tr><td>Aircraft in range</td><td>" + String(st.kept) + "</td></tr>";
   b += "<tr><td>Last update</td><td>" + String(buf) + "</td></tr>";
+  snprintf(buf, sizeof(buf), "%.5f, %.5f", settings.lat, settings.lon);
+  String how;
+  if (settings.locSet) how = "entered by you";
+  else {
+    how = "automatic";
+    if (settings.locMethod[0]) how += String(", from ") + settings.locMethod;
+    if (settings.locAccuracyM) how += ", +-" + String(settings.locAccuracyM) + " m";
+    else if (settings.locCity[0]) how += ", near " + esc(settings.locCity) + " (town level)";
+  }
+  b += "<tr><td>Centred on</td><td>" + String(buf) + "<br><small>" + how + "</small></td></tr>";
   if (st.error[0]) b += "<tr><td>Problem</td><td style='color:#ff7b7b'>" + esc(st.error) + "</td></tr>";
   if (st.source[0]) {
     b += "<tr><td>Data from</td><td>" + esc(st.source);
@@ -154,9 +159,25 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   snprintf(buf, sizeof(buf), "%.5f", settings.lon);
   b += "<input name='lon' inputmode='decimal' placeholder='automatic' value='" +
        (settings.locSet ? String(buf) : String()) + "'></div></div>";
-  b += F("<small>Leave both empty to find your location automatically from your internet "
-         "connection (accurate to a few miles). For an exact spot, right-click your home "
-         "in Google Maps and copy its coordinates.</small>");
+  b += F("<small>Leave both empty to find your location automatically (from nearby WiFi "
+         "networks, or your internet connection if that fails). For an exact spot, search "
+         "below, or paste coordinates from Google Maps (right-click your home) into "
+         "Latitude.</small>");
+  // Address search: runs in the browser against OpenStreetMap, nothing on the tracker
+  b += F("<label>Find an address or postcode</label><div class='row'>"
+         "<div style='flex:3'><input id='q' placeholder='e.g. SW1A 2AA or 1 Main St, Springfield' "
+         "onkeydown=\"if(event.key=='Enter'){findAddr();return false;}\"></div>"
+         "<div style='flex:1'><button type='button' class='alt' style='margin-top:0' "
+         "onclick='findAddr()'>Find</button></div></div><small id='qr'></small>"
+         "<script>function findAddr(){var q=document.getElementById('q').value.trim(),"
+         "r=document.getElementById('qr');if(!q)return;r.textContent='Searching...';"
+         "fetch('https://nominatim.openstreetmap.org/search?format=jsonv2&limit=1&q='+"
+         "encodeURIComponent(q)).then(function(x){return x.json()}).then(function(d){"
+         "if(!d.length){r.textContent='Not found - try adding the town or country.';return;}"
+         "document.getElementsByName('lat')[0].value=(+d[0].lat).toFixed(5);"
+         "document.getElementsByName('lon')[0].value=(+d[0].lon).toFixed(5);"
+         "r.textContent='Found: '+d[0].display_name+'. Now press Save & restart.';})"
+         ".catch(function(){r.textContent='Search failed - is your phone online?';});}</script>");
   b += F("<div class='row'><div><label>Radius (nautical miles)</label>");
   b += "<input name='radius' type='number' min='1' max='250' value='" + String(settings.radiusNm) + "'></div>";
   b += F("<div><label>Refresh (seconds)</label>");

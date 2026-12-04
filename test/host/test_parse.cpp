@@ -213,6 +213,14 @@ int main(int argc, char** argv) {
     printf("  ipwho.is: %.3f %.3f %s UTC%+d s\n", la, lo, city, off);
     StringStream g3(slurp("data/ipapi_ratelimited.json"), false);
     CHECK(parseGeoJson(g3, la, lo, city, sizeof(city), off) == 0);
+
+    int32_t acc = 0;
+    StringStream w1(slurp("data/beacondb_ok.json"), true);
+    CHECK(parseWifiLocJson(w1, la, lo, acc) == 1);
+    CHECK(la != 0 && lo != 0 && acc > 0);
+    printf("  beacondb: %.4f %.4f +-%d m\n", la, lo, acc);
+    StringStream w2(slurp("data/beacondb_notfound.json"), false);
+    CHECK(parseWifiLocJson(w2, la, lo, acc) == 0);
   }
 
   // Optional: real captured responses passed on the command line.
