@@ -50,6 +50,29 @@ If the colours look inverted (the black background shows as white), flash the ot
 
 You don't need VS Code or any IDE. Pick one option.
 
+### Before you flash: back up the original firmware (optional)
+
+CYDs ship with a demo program. To keep a copy you can restore later, install
+esptool (needs Python 3):
+
+```bash
+pip install esptool
+```
+
+With the board plugged in, read the whole 4 MB flash to a file. Replace `PORT` with
+the board's port: `COM3` (or similar) on Windows, `/dev/cu.usbserial-XXXX` on macOS,
+`/dev/ttyUSB0` on Linux.
+
+```bash
+esptool.py --port PORT --baud 460800 read_flash 0 0x400000 cyd-backup.bin
+```
+
+It takes about a minute. To put the original back later:
+
+```bash
+esptool.py --port PORT --baud 460800 write_flash 0x0 cyd-backup.bin
+```
+
 ### Option A: from your browser (nothing to install)
 
 Ready-built firmware is in the [`firmware/`](firmware) folder:
