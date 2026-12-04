@@ -13,6 +13,9 @@ struct NetStatus {
   uint16_t kept = 0;           // aircraft within the radius
   bool fetching = false;
   char error[48] = "";
+  char source[16] = "";        // data source that answered last
+  bool onBackup = false;       // our own source failed, using another one
+  char backupReason[48] = "";
 };
 
 struct Airport {

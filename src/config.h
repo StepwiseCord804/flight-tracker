@@ -44,6 +44,9 @@
 #define AUTO_BRIGHT_MIN      10     // backlight level in the dark (0-255)
 #define AUTO_BRIGHT_MAX      255    // backlight level in bright light
 
+// Follow a plane: hold a finger on it this long
+#define FOLLOW_HOLD_MS       700
+
 // Auto-zoom: fit this many of the nearest airborne planes on the radar
 #define AUTOZOOM_PLANES      5
 
@@ -51,6 +54,8 @@
 // Alerts (all can be changed on the settings page)
 #define DEFAULT_OVERHEAD_NM      2      // "overhead" = passes within this distance
 #define DEFAULT_OVERHEAD_MAX_FT  15000  // ... and below this altitude
+#define DEFAULT_AIRPORT_ALERT_NM 20     // landed / took off: airports this close to home
+#define BACKUP_SOURCE_MIN        10     // stay on the backup source this long
 #define ALERT_LOOKAHEAD_SEC      120    // warn this long before it passes
 #define ALERT_SHOW_SEC           20     // banner time for notable-aircraft alerts
 #define ALERT_REPEAT_MIN         30     // don't repeat an alert for the same plane

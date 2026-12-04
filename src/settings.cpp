@@ -23,6 +23,8 @@ void settingsLoad() {
   String src = prefs.getString("source", DEFAULT_SOURCE);
   settings.showMap = prefs.getBool("map", SHOW_MAP_DEFAULT);
   settings.autoZoom = prefs.getBool("azoom", false);
+  settings.backupSource = prefs.getBool("backup", true);
+  settings.airportAlertNm = prefs.getUChar("aptnm", DEFAULT_AIRPORT_ALERT_NM);
   settings.ldrBright = prefs.getUShort("ldrb", LDR_DEFAULT_BRIGHT);
   settings.ldrDark = prefs.getUShort("ldrd", LDR_DEFAULT_DARK);
   settings.alerts = prefs.getUChar("alerts", DEFAULT_ALERTS);
@@ -50,6 +52,8 @@ void settingsSave() {
   prefs.putString("source", settings.source);
   prefs.putBool("map", settings.showMap);
   prefs.putBool("azoom", settings.autoZoom);
+  prefs.putBool("backup", settings.backupSource);
+  prefs.putUChar("aptnm", settings.airportAlertNm);
   prefs.putUShort("ldrb", settings.ldrBright);
   prefs.putUShort("ldrd", settings.ldrDark);
   prefs.putUChar("alerts", settings.alerts);
@@ -59,8 +63,9 @@ void settingsSave() {
   prefs.end();
 }
 
-void settingsBuildUrl(char* buf, size_t len) {
-  const char* s = settings.source;
+void settingsBuildUrl(char* buf, size_t len) { settingsBuildUrlFor(settings.source, buf, len); }
+
+void settingsBuildUrlFor(const char* s, char* buf, size_t len) {
   int r = settings.radiusNm;
   if (strncmp(s, "http", 4) == 0) {
     strlcpy(buf, s, len);  // local receiver: fetch everything, filter on device
@@ -183,8 +188,9 @@ const char* settingsApplyDisplay(bool showMap, const char* brightness, bool auto
 }
 
 const char* settingsApplyAlerts(uint8_t alerts, const char* overheadNm, const char* overheadMaxFt,
-                                const char* rareTypes) {
-  double nm, ft;
+                                const char* rareTypes, const char* airportNm) {
+  double nm, ft, apt;
+  if (!parseNum(airportNm, 1, 100, apt)) return "Airport distance must be 1 to 100 nm";
   if (!parseNum(overheadNm, 1, 20, nm)) return "Overhead distance must be 1 to 20 nm";
   if (!parseNum(overheadMaxFt, 1000, 45000, ft)) return "Overhead altitude must be 1000 to 45000 ft";
   // Normalise the type list: upper case, comma separated, no spaces
@@ -201,6 +207,7 @@ const char* settingsApplyAlerts(uint8_t alerts, const char* overheadNm, const ch
   settings.alerts = alerts;
   settings.overheadNm = (uint8_t)nm;
   settings.overheadMaxFt = (uint16_t)ft;
+  settings.airportAlertNm = (uint8_t)apt;
   strlcpy(settings.rareTypes, types, sizeof(settings.rareTypes));
   settingsSave();
   return nullptr;

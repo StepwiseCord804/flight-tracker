@@ -30,14 +30,17 @@ Layout of the main screen:
   firmware (no download needed). Airport codes for big airports; smaller ones appear
   when you zoom in to 20 nm or closer.
 - **Alerts** – a banner on the radar (tap it to open the plane) and a coloured LED
-  flash when a plane is about to pass **overhead** (green), or for **emergencies**
-  (red), **military** aircraft (blue), **rare types** such as the A380 or 747
-  (purple) and **helicopters** (yellow). Military, rare and helicopter traffic also
+  flash when a plane is about to pass **overhead** (green), when one **lands at or
+  takes off from** a nearby airport (cyan), or for **emergencies** (red),
+  **military** aircraft (blue), **rare types** such as the A380 or 747 (purple)
+  and **helicopters** (yellow). Military, rare and helicopter traffic also
   get a coloured box on the radar. All of it is set up on the settings page.
 - **Automatic brightness** – uses the light sensor on the front of the board.
-- **Where to look** – for every plane, the direction and angle above the horizon
-  from your spot (e.g. "NE, 35 deg up"), allowing for the curve of the Earth. Shown
-  on the Flight page and in the alert banners.
+- **Follow a plane** – hold your finger on a plane for a moment: the radar centres
+  on it and moves with it, with its details in the side panel and a little house
+  marking home. Tap `STOP` to go back.
+- **Backup data source** – if your source fails or rate-limits, the tracker
+  switches to adsb.lol / adsb.fi for 10 minutes, then tries yours again.
 - **Auto-zoom** – the radar zooms to fit the five nearest planes. Tap the range in
   the side panel to switch it on or off.
 - **Smooth motion** – positions are dead-reckoned between fetches, so planes glide
@@ -47,10 +50,9 @@ Layout of the main screen:
 - **Detail view** – tap any plane for three pages (tap the page to flip):
   - **Flight**: flight number, airline, route with airport names, a progress bar,
     distance to go and time remaining, altitude, climb/descent, speed, heading,
-    distance, where to look, registration and model.
+    distance and direction from you, squawk, registration and model.
   - **Data**: airspeed, true airspeed, Mach, GPS altitude, autopilot altitude,
-    heading and modes, wind, outside temperature, squawk, data source and signal,
-    last heard.
+    heading and modes, wind, outside temperature, data source, signal, last heard.
   - **Aircraft**: registration, manufacturer, model, type code, owner, country,
     category and military flag.
 - **Emergencies** – squawk 7500/7600/7700 aircraft blink red.
@@ -181,8 +183,9 @@ From there you can:
 
 - change your location, radius, refresh interval and data source (saving restarts
   the tracker);
-- choose which **alerts** you want, how close "overhead" is, and your own list of
-  rare aircraft types;
+- choose which **alerts** you want, how close "overhead" is, which airports count
+  as nearby for landed / took off, and your own list of rare aircraft types;
+- switch the automatic backup data source on or off, and see which source is in use;
 - turn the map and auto-zoom on or off, and set the brightness (or automatic);
 - **calibrate the light sensor**: press "It's bright now" in daylight and "It's
   dark now" in a dark room (or with a finger over the sensor);
@@ -220,6 +223,7 @@ domain. To refresh them run `python3 tools/build_mapdata.py` (needs
 | Where | Tap | Does |
 |---|---|---|
 | Radar | a plane | open its details |
+| Radar | hold on a plane (~1 s) | follow it; `STOP` (in place of `LIST`) ends it |
 | Radar | `+` / `-` | zoom in / out (remembered) |
 | Radar | `LIST` | list view |
 | Radar | `AUTO` / `%` button | brightness: automatic → 100% → 60% → 30% → 10% |

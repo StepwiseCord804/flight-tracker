@@ -35,6 +35,10 @@ static SPIClass touchSpi(VSPI);
 static XPT2046_Touchscreen ts(XPT2046_CS, XPT2046_IRQ);
 
 enum View { V_RADAR, V_LIST, V_DETAIL };
+// Radar centre, nm east/north of home: (0,0) normally, the followed plane
+// while following one.
+static float centerDx = 0, centerDy = 0;
+static char followHex[7] = "";
 static View view = V_RADAR;
 static bool viewDirty = true;     // full redraw needed
 static AircraftList list;         // local copy of net data
@@ -104,7 +108,7 @@ static float rangeNm() { return ZOOM_LEVELS_NM[zoomIdx]; }
 // doesn't pump in and out.
 static void autoZoomUpdate(bool now = false) {
   static int pending = -1;
-  if (!settings.autoZoom || !zoomCount) return;
+  if (!settings.autoZoom || !zoomCount || followHex[0]) return;
   float far = -1;
   int n = 0;
   for (int i = 0; i < list.count && n < AUTOZOOM_PLANES; i++)  // list is nearest first
@@ -123,29 +127,6 @@ static void autoZoomUpdate(bool now = false) {
   }
 }
 
-// Where to look from home: compass direction and angle above the horizon,
-// allowing for the curve of the Earth (which hides distant low planes).
-static bool lookAngle(const Aircraft& a, float& bearing, float& elevDeg) {
-  if (!a.hasAlt || a.onGround) return false;
-  float lat, lon;
-  currentPos(a, lat, lon);
-  float dFt = geo::distanceNm(settings.lat, settings.lon, lat, lon) * 6076.12f;
-  bearing = geo::bearingDeg(settings.lat, settings.lon, lat, lon);
-  float hFt = a.altGeomFt != INT32_MIN ? a.altGeomFt : a.altFt;  // GPS height is closer to true
-  const float EARTH_FT = 20.9e6f;
-  float drop = dFt * dFt / (2 * EARTH_FT);
-  elevDeg = atan2f(hFt - drop, dFt) * geo::RAD2DEG;
-  return true;
-}
-
-// e.g. "NE, 35 deg up" (the fonts have no degree sign)
-static void fmtLook(const Aircraft& a, char* buf, size_t len, bool comma = true) {
-  float b, e;
-  if (!lookAngle(a, b, e)) snprintf(buf, len, "-");
-  else if (e >= 80) snprintf(buf, len, "straight up");
-  else if (e < 0.5f) snprintf(buf, len, "%s%s below horizon", geo::compass(b), comma ? "," : "");
-  else snprintf(buf, len, "%s%s %d deg up", geo::compass(b), comma ? "," : "", (int)roundf(e));
-}
 
 // Returns false if outside the radar circle.
 // East/north offset of a position from home, in nautical miles.
@@ -155,6 +136,8 @@ static void offsetNm(float lat, float lon, float& dx, float& dy) {
 }
 
 static bool toScreenNm(float dx, float dy, int& x, int& y) {
+  dx -= centerDx;
+  dy -= centerDy;
   float k = RR / rangeNm();
   x = RCX + (int)roundf(dx * k);
   y = RCY - (int)roundf(dy * k);
@@ -262,19 +245,26 @@ static const char* brightLabel() {
 // ---------------------------------------------------------------------------
 // Alerts: planes about to pass overhead, and notable aircraft
 // ---------------------------------------------------------------------------
-enum AlertKind : uint8_t { AK_NONE, AK_OVERHEAD, AK_HELI, AK_RARE, AK_MILITARY, AK_EMERGENCY };
+// In order of priority (a higher one replaces a lower one on screen)
+enum AlertKind : uint8_t {
+  AK_NONE, AK_DEPARTED, AK_LANDED, AK_OVERHEAD, AK_HELI, AK_RARE, AK_MILITARY, AK_EMERGENCY
+};
 
 struct ActiveAlert {
   char hex[7];
   AlertKind kind;
   uint32_t until;
+  bool fixed;           // text set when raised (the plane may have left the list)
+  char l1[48], l2[64];
 };
-static ActiveAlert alert = {"", AK_NONE, 0};
+static ActiveAlert alert = {"", AK_NONE, 0, false, "", ""};
 static struct { char hex[7]; uint8_t kind; uint32_t at; } alertLog[24];
 static int alertLogNext = 0;
 
 static uint16_t alertColor(AlertKind k) {
   switch (k) {
+    case AK_DEPARTED:
+    case AK_LANDED: return tft.color565(0, 110, 130);
     case AK_OVERHEAD: return tft.color565(0, 130, 60);
     case AK_HELI: return tft.color565(170, 130, 0);
     case AK_RARE: return tft.color565(150, 0, 160);
@@ -286,6 +276,8 @@ static uint16_t alertColor(AlertKind k) {
 
 static const char* alertName(AlertKind k) {
   switch (k) {
+    case AK_DEPARTED: return "TOOK OFF";
+    case AK_LANDED: return "LANDED";
     case AK_OVERHEAD: return "OVERHEAD";
     case AK_HELI: return "HELICOPTER";
     case AK_RARE: return "RARE TYPE";
@@ -320,6 +312,8 @@ static AlertKind notableKind(const Aircraft& a) {
 
 static bool alertEnabled(AlertKind k) {
   switch (k) {
+    case AK_DEPARTED:
+    case AK_LANDED: return settings.alerts & ALERT_AIRPORT;
     case AK_OVERHEAD: return settings.alerts & ALERT_OVERHEAD;
     case AK_HELI: return settings.alerts & ALERT_HELI;
     case AK_RARE: return settings.alerts & ALERT_RARE;
@@ -363,7 +357,7 @@ static void checkAlerts() {
   last = millis();
 
   int cur = alert.kind != AK_NONE ? findHex(alert.hex) : -1;
-  if (alert.kind != AK_NONE && ((int32_t)(millis() - alert.until) >= 0 || cur < 0)) {
+  if (alert.kind != AK_NONE && ((int32_t)(millis() - alert.until) >= 0 || (cur < 0 && !alert.fixed))) {
     alert.kind = AK_NONE;  // expired, or the plane left the list
     viewDirty = viewDirty || view == V_LIST;
   }
@@ -392,6 +386,7 @@ static void checkAlerts() {
 
   strlcpy(alert.hex, list.ac[best].hex, sizeof(alert.hex));
   alert.kind = bestKind;
+  alert.fixed = false;
   uint32_t show = bestKind == AK_OVERHEAD ? (uint32_t)(bestSecs + 25) : ALERT_SHOW_SEC;
   alert.until = millis() + constrain(show, 10u, 180u) * 1000UL;
   auto& e = alertLog[alertLogNext];
@@ -405,6 +400,11 @@ static void checkAlerts() {
 // Two lines describing the active alert. Returns false if there is none.
 static bool alertText(char* l1, size_t n1, char* l2, size_t n2) {
   if (alert.kind == AK_NONE) return false;
+  if (alert.fixed) {
+    strlcpy(l1, alert.l1, n1);
+    strlcpy(l2, alert.l2, n2);
+    return true;
+  }
   int i = findHex(alert.hex);
   if (i < 0) return false;
   const Aircraft& a = list.ac[i];
@@ -416,15 +416,13 @@ static bool alertText(char* l1, size_t n1, char* l2, size_t n2) {
       snprintf(l1, n1, "%s overhead in %ds", a.label(), (int)secs);
     else
       snprintf(l1, n1, "%s overhead now", a.label());
-    char look[24];
-    fmtLook(a, look, sizeof(look), false);
-    snprintf(l2, n2, "%s %s ft  look %s", a.type[0] ? a.type : "", alt, look);
+    snprintf(l2, n2, "%s  %s ft  passes %.1f nm away", a.type[0] ? a.type : "", alt,
+             closestApproach(a, secs, nm) ? nm : a.distNm);
   } else {
     snprintf(l1, n1, "%s  %s", alertName(alert.kind), a.label());
-    char d[8], look[24];
+    char d[8];
     fmtDist(a.distNm, d, sizeof(d));
-    fmtLook(a, look, sizeof(look), false);
-    snprintf(l2, n2, "%s %s ft %snm, look %s", a.type[0] ? a.type : "", alt, d, look);
+    snprintf(l2, n2, "%s  %s ft  %s nm %s", a.type[0] ? a.type : "", alt, d, geo::compass(a.bearing));
   }
   return true;
 }
@@ -437,8 +435,9 @@ static void updateLed() {
   if (alert.kind != AK_NONE) {
     bool on = (millis() / 300) & 1;
     bool r = alert.kind == AK_EMERGENCY || alert.kind == AK_HELI || alert.kind == AK_RARE;
-    bool g = alert.kind == AK_OVERHEAD || alert.kind == AK_HELI;
-    bool b = alert.kind == AK_MILITARY || alert.kind == AK_RARE;
+    bool apt = alert.kind == AK_LANDED || alert.kind == AK_DEPARTED;
+    bool g = alert.kind == AK_OVERHEAD || alert.kind == AK_HELI || apt;
+    bool b = alert.kind == AK_MILITARY || alert.kind == AK_RARE || apt;
     setLed(on && r, on && g, on && b);
     return;
   }
@@ -568,16 +567,17 @@ static void drawMapStrip(TFT_eSprite& s, int oy) {
   const float lim2 = (float)RR * RR;
   float xs[32], ys[32];
 
+  const float cx = centerDx, cy = centerDy;
   for (int i = 0; i < mapCoastChunks(); i++) {
     MapBox b = mapCoastBounds(i);
-    float top = RCY - b.y1 * k - oy, bottom = RCY - b.y0 * k - oy;
+    float top = RCY - (b.y1 - cy) * k - oy, bottom = RCY - (b.y0 - cy) * k - oy;
     if (bottom < 0 || top > STRIP_H) continue;  // not in this strip
-    if (RCX + b.x1 * k < 0 || RCX + b.x0 * k > RADAR) continue;
+    if (RCX + (b.x1 - cx) * k < 0 || RCX + (b.x0 - cx) * k > RADAR) continue;
     int n = mapCoastPoints(i, xs, ys, 32);
     int px = 0, py = 0;
     bool pin = false;
     for (int j = 0; j < n; j++) {
-      float fx = xs[j] * k, fy = ys[j] * k;
+      float fx = (xs[j] - cx) * k, fy = (ys[j] - cy) * k;
       bool in = fx * fx + fy * fy <= lim2;
       int x = RCX + (int)fx, y = RCY - (int)fy - oy;
       if (j && in && pin) s.drawLine(px, py, x, y, C_COAST);
@@ -590,7 +590,7 @@ static void drawMapStrip(TFT_eSprite& s, int oy) {
   for (int i = 0; i < mapRunways(); i++) {
     float x1, y1, x2, y2;
     mapRunway(i, x1, y1, x2, y2);
-    x1 *= k; y1 *= k; x2 *= k; y2 *= k;
+    x1 = (x1 - cx) * k; y1 = (y1 - cy) * k; x2 = (x2 - cx) * k; y2 = (y2 - cy) * k;
     if (x1 * x1 + y1 * y1 > lim2 || x2 * x2 + y2 * y2 > lim2) continue;
     int ax = RCX + (int)x1, ay = RCY - (int)y1 - oy, bx = RCX + (int)x2, by = RCY - (int)y2 - oy;
     if ((ay < -2 && by < -2) || (ay > STRIP_H + 2 && by > STRIP_H + 2)) continue;
@@ -608,8 +608,8 @@ static void drawMapStrip(TFT_eSprite& s, int oy) {
     uint8_t kind;
     mapAirport(i, x, y, code, kind);
     if (kind != 1 && rangeNm() > 20) continue;  // medium airports only when zoomed in
-    x *= k;
-    y *= k;
+    x = (x - cx) * k;
+    y = (y - cy) * k;
     if (x * x + y * y > lim2) continue;
     int tx = RCX + (int)x + 5, ty = RCY - (int)y - oy + 3;
     if (ty > STRIP_H || ty < -8) continue;
@@ -743,15 +743,43 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
     }
   }
 
-  // Home marker
-  s.drawFastHLine(RCX - 4, cy, 9, C_HOME);
-  s.drawFastVLine(RCX, cy - 4, 9, C_HOME);
-  s.drawCircle(RCX, cy, 2, C_HOME);
+  // Home marker (a little house when the radar is centred on a plane)
+  if (followHex[0]) {
+    int hx, hy;
+    if (toScreenNm(0, 0, hx, hy)) {
+      hy -= oy;
+      s.fillTriangle(hx - 5, hy - 1, hx + 5, hy - 1, hx, hy - 6, C_HOME);
+      s.drawRect(hx - 3, hy - 1, 7, 6, C_HOME);
+    }
+  } else {
+    s.drawFastHLine(RCX - 4, cy, 9, C_HOME);
+    s.drawFastVLine(RCX, cy - 4, 9, C_HOME);
+    s.drawCircle(RCX, cy, 2, C_HOME);
+  }
 
   drawAlertBanner(s, oy);
 }
 
+static void stopFollow() {
+  followHex[0] = 0;
+  centerDx = centerDy = 0;
+  viewDirty = true;  // panel shows LIST again
+}
+
+static void updateFollowCenter() {
+  if (!followHex[0]) return;
+  int i = findHex(followHex);
+  if (i < 0) {  // left range
+    stopFollow();
+    return;
+  }
+  float lat, lon;
+  currentPos(list.ac[i], lat, lon);
+  offsetNm(lat, lon, centerDx, centerDy);
+}
+
 static void drawRadarStrips() {
+  updateFollowCenter();
   FrameState f;
   f.sweepDeg = (millis() % SWEEP_MS) * 360.0f / SWEEP_MS;
   f.blink = (millis() / 400) & 1;
@@ -818,15 +846,59 @@ static void drawPanelStatic() {
   tft.fillRect(PX, 0, PW, SCR_H, C_PANEL);
   button(PX, BTN_ZOOM_Y, PW / 2, BTN_H, "+");
   button(PX + PW / 2, BTN_ZOOM_Y, PW / 2, BTN_H, "-");
-  button(PX, BTN_LIST_Y, PW, BTN_H, "LIST");
+  button(PX, BTN_LIST_Y, PW, BTN_H, followHex[0] ? "STOP" : "LIST", followHex[0] ? C_ACCENT : TFT_WHITE);
   button(PX, BTN_BRT_Y, PW, BTN_H, brightLabel());
+}
+
+static void drawFollowPanel(const Aircraft& a) {
+  char buf[24], alt[16];
+  tft.setTextDatum(TL_DATUM);
+  tft.setTextPadding(PW - 8);
+  tft.setTextColor(C_ACCENT, C_PANEL);
+  tft.drawString("FOLLOWING", PX + 4, 3, 1);
+  tft.setTextColor(altColor(a), C_PANEL);
+  tft.drawString(a.label(), PX + 4, 14, 2);
+  tft.setTextColor(C_DIM, C_PANEL);
+  tft.drawString(a.type[0] ? a.type : "", PX + 4, 31, 1);
+  tft.setTextColor(settings.autoZoom ? C_ACCENT : C_DIM, C_PANEL);
+  snprintf(buf, sizeof(buf), "range %dnm", (int)rangeNm());
+  tft.drawString(buf, PX + 4, 45, 1);
+  tft.setTextColor(TFT_WHITE, C_PANEL);
+  fmtAlt(a, alt, sizeof(alt), true);
+  tft.drawString(alt, PX + 4, 60, 2);
+  if (isnan(a.gs)) strcpy(buf, "-");
+  else snprintf(buf, sizeof(buf), "%dkt %03d", (int)roundf(a.gs), isnan(a.track) ? 0 : (int)roundf(a.track) % 360);
+  tft.drawString(buf, PX + 4, 78, 2);
+  if (a.vrateFpm > 300) snprintf(buf, sizeof(buf), "+%d fpm", a.vrateFpm);
+  else if (a.vrateFpm < -300) snprintf(buf, sizeof(buf), "%d fpm", a.vrateFpm);
+  else strcpy(buf, "level");
+  tft.drawString(buf, PX + 4, 96, 1);
+  char d[8];
+  fmtDist(a.distNm, d, sizeof(d));
+  snprintf(buf, sizeof(buf), "%snm %s home", d, geo::compass(a.bearing));
+  tft.drawString(buf, PX + 4, 108, 1);
+  tft.setTextPadding(0);
 }
 
 static void drawPanelDynamic() {
   char buf[32];
   tft.setTextDatum(TL_DATUM);
+  int fi = followHex[0] ? findHex(followHex) : -1;
+  if (fi >= 0) {
+    drawFollowPanel(list.ac[fi]);
+    uint16_t col;
+    statusText(buf, sizeof(buf), col);
+    tft.setTextPadding(PW - 8);
+    tft.setTextColor(col, C_PANEL);
+    buf[12] = 0;
+    tft.drawString(buf, PX + 4, 124, 1);
+    tft.drawString("", PX + 4, 134, 1);
+    tft.setTextPadding(0);
+    return;
+  }
 
   tft.setTextColor(C_DIM, C_PANEL);
+  tft.setTextPadding(PW - 8);
   tft.drawString("FLIGHTS", PX + 4, 3, 2);
   tft.setTextPadding(PW - 8);
   tft.setTextColor(TFT_WHITE, C_PANEL);
@@ -900,6 +972,20 @@ static void showSettingsAddress() {
   infoUntil = millis() + 15000;
 }
 
+// Index of the plane icon nearest to a screen point (within ~22 px), or -1.
+static int planeAt(int x, int y) {
+  int best = -1, bestD = 22 * 22;
+  for (int i = 0; i < list.count; i++) {
+    float lat, lon;
+    int px, py;
+    currentPos(list.ac[i], lat, lon);
+    if (!toScreen(lat, lon, px, py)) continue;
+    int d = (px - x) * (px - x) + (py - y) * (py - y);
+    if (d < bestD) { bestD = d; best = i; }
+  }
+  return best;
+}
+
 static void radarTap(int x, int y) {
   if (x >= PX && y < 40) {  // tap the FLIGHTS header
     showSettingsAddress();
@@ -928,7 +1014,11 @@ static void radarTap(int x, int y) {
         return;
       }
     }
-    else if (inRect(x, y, PX, BTN_LIST_Y, PW, BTN_H)) { view = V_LIST; viewDirty = true; return; }
+    else if (inRect(x, y, PX, BTN_LIST_Y, PW, BTN_H)) {
+      if (followHex[0]) stopFollow();
+      else { view = V_LIST; viewDirty = true; }
+      return;
+    }
     else if (inRect(x, y, PX, BTN_BRT_Y, PW, BTN_H)) {
       // AUTO -> 100% -> 60% -> 30% -> 10% -> AUTO
       static const uint8_t levels[] = {0, 255, 153, 77, 26};
@@ -948,16 +1038,8 @@ static void radarTap(int x, int y) {
     int i = findHex(alert.hex);
     if (i >= 0) { select(list.ac[i]); return; }
   }
-  // Tap on the radar: pick the closest plane icon.
-  int best = -1, bestD = 22 * 22;
-  for (int i = 0; i < list.count; i++) {
-    float lat, lon;
-    int px, py;
-    currentPos(list.ac[i], lat, lon);
-    if (!toScreen(lat, lon, px, py)) continue;
-    int d = (px - x) * (px - x) + (py - y) * (py - y);
-    if (d < bestD) { bestD = d; best = i; }
-  }
+  // Tap on the radar: open the closest plane icon.
+  int best = planeAt(x, y);
   if (best >= 0) select(list.ac[best]);
 }
 
@@ -1294,10 +1376,9 @@ static void drawPageFlight(const Aircraft& a, const DetailInfo& d) {
   else snprintf(buf, sizeof(buf), "%03d %s", (int)roundf(a.track) % 360, geo::compass(a.track));
   field(c1, r2, "HEADING", buf);
   fmtDist(a.distNm, b2, sizeof(b2));
-  snprintf(buf, sizeof(buf), "%s nm", b2);
-  field(c2, r2, "DISTANCE", buf);
-  fmtLook(a, buf, sizeof(buf));
-  field(c3, r2, "LOOK", buf, C_ACCENT);
+  snprintf(buf, sizeof(buf), "%s nm %s", b2, geo::compass(a.bearing));
+  field(c2, r2, "FROM YOU", buf);
+  field(c3, r2, "SQUAWK", a.squawk[0] ? a.squawk : "-", a.emergency ? TFT_RED : TFT_WHITE);
 
   field(c1, r3, "REGISTRATION", a.reg[0] ? a.reg : "-");
   // Full aircraft name from adsbdb (e.g. "Airbus A320-214"); the type code
@@ -1352,10 +1433,9 @@ static void drawPageData(const Aircraft& a) {
     if (a.navModes & m.bit) { if (buf[0]) strlcat(buf, " ", sizeof(buf)); strlcat(buf, m.name, sizeof(buf)); }
   field(c3, r3, "AUTOPILOT MODES", buf[0] ? buf : "-", C_ACCENT);
 
-  field(c1, r4, "SQUAWK", a.squawk[0] ? a.squawk : "-", a.emergency ? TFT_RED : TFT_WHITE);
-  if (a.rssi) snprintf(buf, sizeof(buf), "%s %d dB", sourceName(a.source), a.rssi);
-  else snprintf(buf, sizeof(buf), "%s", sourceName(a.source));
-  field(c2, r4, "SOURCE, SIGNAL", buf);
+  field(c1, r4, "DATA SOURCE", sourceName(a.source));
+  if (a.rssi) snprintf(buf, sizeof(buf), "%d dBFS", a.rssi); else strcpy(buf, "-");
+  field(c2, r4, "SIGNAL", buf);
   drawLastHeard(a, c3, r4);
 
   putText("Values only appear if the aircraft broadcasts them.", 8, 202, 1, C_DIM, SCR_W - 16);
@@ -1450,6 +1530,102 @@ static void detailTap(int x, int y) {
 }
 
 // ---------------------------------------------------------------------------
+// Landed / took off. The free feeds don't reliably report touchdown and we
+// drop ground traffic, so it's inferred: a low plane that wasn't climbing
+// vanishes near an airport = landed; a plane that first shows up low and
+// climbing near one = took off.
+// ---------------------------------------------------------------------------
+static const float APT_EVENT_NM = 5;     // how close to the airport
+static const int32_t APT_LOW_FT = 2500;  // "low"
+
+struct LowPlane { char hex[7]; char label[9]; char type[5]; char apt[5]; int32_t alt; int16_t vr; };
+static LowPlane lowPrev[16];
+static int nLowPrev = 0;
+static bool haveHistory = false;  // false until the second fetch (nothing to compare with)
+
+// Nearest airport within APT_EVENT_NM of the plane that is itself within the
+// alert distance of home. Returns false if none.
+static bool nearAirport(const Aircraft& a, char code[5]) {
+  if (!mapReady) return false;
+  float px, py;
+  offsetNm(a.lat, a.lon, px, py);
+  float best = APT_EVENT_NM * APT_EVENT_NM;
+  bool found = false;
+  for (int i = 0; i < mapAirports(); i++) {
+    float x, y;
+    char c[5];
+    uint8_t kind;
+    mapAirport(i, x, y, c, kind);
+    if (x * x + y * y > (float)settings.airportAlertNm * settings.airportAlertNm) continue;
+    float d2 = (x - px) * (x - px) + (y - py) * (y - py);
+    if (d2 <= best) { best = d2; strlcpy(code, c, 5); found = true; }
+  }
+  return found;
+}
+
+static bool wasInPreviousList(const char* hex) {
+  for (auto& t : trails)
+    if (t.n && !strcmp(t.hex, hex)) return true;  // trails still hold the previous fetch
+  return false;
+}
+
+static void raiseFixedAlert(AlertKind k, const char* hex, const char* l1, const char* l2) {
+  if (!alertEnabled(k) || k <= alert.kind || recentlyAlerted(hex, k)) return;
+  strlcpy(alert.hex, hex, sizeof(alert.hex));
+  alert.kind = k;
+  alert.fixed = true;
+  strlcpy(alert.l1, l1, sizeof(alert.l1));
+  strlcpy(alert.l2, l2, sizeof(alert.l2));
+  alert.until = millis() + ALERT_SHOW_SEC * 1000UL;
+  auto& e = alertLog[alertLogNext];
+  strlcpy(e.hex, hex, sizeof(e.hex));
+  e.kind = k;
+  e.at = millis();
+  alertLogNext = (alertLogNext + 1) % (int)(sizeof(alertLog) / sizeof(alertLog[0]));
+  Serial.printf("[alert] %s\n", l1);
+}
+
+// Call on each fresh list, BEFORE updateTrails().
+static void detectAirportEvents() {
+  char l1[48], l2[64], code[5], alt[16];
+  if (haveHistory) {
+    // Landed: low, not climbing, near an airport last time; gone (or on the ground) now
+    for (int k = 0; k < nLowPrev; k++) {
+      const LowPlane& p = lowPrev[k];
+      int i = findHex(p.hex);
+      if (p.vr > 100 || (i >= 0 && !list.ac[i].onGround)) continue;
+      snprintf(l1, sizeof(l1), "%s landed at %s", p.label, p.apt);
+      snprintf(l2, sizeof(l2), "%s  last seen at %ld ft", p.type, (long)p.alt);
+      raiseFixedAlert(AK_LANDED, p.hex, l1, l2);
+    }
+    // Took off: new to the list, low and climbing near an airport
+    for (int i = 0; i < list.count; i++) {
+      const Aircraft& a = list.ac[i];
+      if (a.onGround || !a.hasAlt || a.altFt > APT_LOW_FT || a.vrateFpm < 200) continue;
+      if (wasInPreviousList(a.hex) || !nearAirport(a, code)) continue;
+      fmtAlt(a, alt, sizeof(alt), true);
+      snprintf(l1, sizeof(l1), "%s took off from %s", a.label(), code);
+      snprintf(l2, sizeof(l2), "%s  climbing through %s ft", a.type, alt);
+      raiseFixedAlert(AK_DEPARTED, a.hex, l1, l2);
+    }
+  }
+  // Remember the low planes near airports for next time
+  nLowPrev = 0;
+  for (int i = 0; i < list.count && nLowPrev < (int)(sizeof(lowPrev) / sizeof(lowPrev[0])); i++) {
+    const Aircraft& a = list.ac[i];
+    if (a.onGround || !a.hasAlt || a.altFt > APT_LOW_FT || !nearAirport(a, code)) continue;
+    LowPlane& p = lowPrev[nLowPrev++];
+    strlcpy(p.hex, a.hex, sizeof(p.hex));
+    strlcpy(p.label, a.label(), sizeof(p.label));
+    strlcpy(p.type, a.type, sizeof(p.type));
+    strlcpy(p.apt, code, sizeof(p.apt));
+    p.alt = a.altFt;
+    p.vr = a.vrateFpm;
+  }
+  haveHistory = true;
+}
+
+// ---------------------------------------------------------------------------
 // Touch
 // ---------------------------------------------------------------------------
 static bool readTouch(int& x, int& y) {
@@ -1472,6 +1648,8 @@ static bool longShown = false;  // long-press "setup" message on screen
 static void handleTouch() {
   static bool down = false;
   static uint32_t downAt = 0, upAt = 0;
+  static bool radarPending = false;  // a touch on the radar: tap on release, or hold to follow
+  static int pressX = 0, pressY = 0;
   int x, y;
   bool now = readTouch(x, y);
 
@@ -1482,6 +1660,12 @@ static void handleTouch() {
     if (infoUntil) {  // any tap closes the address screen
       infoUntil = 0;
       viewDirty = true;
+      return;
+    }
+    if (view == V_RADAR && x < PX) {
+      radarPending = true;
+      pressX = x;
+      pressY = y;
       return;
     }
     View before = view;
@@ -1495,6 +1679,15 @@ static void handleTouch() {
       detailPage = P_FLIGHT;  // always open on the first page
     }
   } else if (now && down) {
+    if (radarPending && millis() - downAt > FOLLOW_HOLD_MS) {
+      radarPending = false;
+      int i = planeAt(pressX, pressY);
+      if (i >= 0) {
+        strlcpy(followHex, list.ac[i].hex, sizeof(followHex));
+        viewDirty = true;  // panel: STOP button and the plane's details
+        Serial.printf("[ui] following %s\n", list.ac[i].label());
+      }
+    }
     if (!longShown && millis() - downAt > 5000) {
       longShown = true;
       uiSplash("Setup", "Release to reboot into", "the WiFi setup portal");
@@ -1502,6 +1695,15 @@ static void handleTouch() {
   } else if (!now && down) {
     down = false;
     upAt = millis();
+    if (radarPending) {  // short tap on the radar
+      radarPending = false;
+      View before = view;
+      radarTap(pressX, pressY);
+      if (view == V_DETAIL && before != V_DETAIL) {
+        detailBack = before;
+        detailPage = P_FLIGHT;
+      }
+    }
     if (longShown) {
       settingsRequestPortal();
       delay(200);
@@ -1599,6 +1801,7 @@ void uiLoop() {
 
   bool fresh = netGetAircraft(list);
   if (fresh) {
+    detectAirportEvents();  // compares with the previous fetch, so before updateTrails()
     updateTrails();
     autoZoomUpdate();
   }

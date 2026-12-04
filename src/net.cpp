@@ -82,34 +82,91 @@ class Request {
 
 static uint32_t backoffSec = 0;
 
-static void doFetch() {
+// Data sources to try, in order: the one in use (the configured one, or a
+// backup while that is resting after a failure), then the others.
+static int8_t backupIdx = -1;      // index into the candidate list while on a backup
+static uint32_t backupUntil = 0;
+
+static int fetchCandidates(const char* out[3]) {
+  int n = 0;
+  out[n++] = settings.source;
+  if (!settings.backupSource) return n;
+  for (const char* b : {"adsblol", "adsbfi"})
+    if (strcmp(b, settings.source) != 0 && n < 3) out[n++] = b;
+  return n;
+}
+
+static const char* sourceLabel(const char* s) {
+  if (!strncmp(s, "http", 4)) return "your receiver";
+  if (!strcmp(s, "adsbfi")) return "adsb.fi";
+  if (!strcmp(s, "airplaneslive")) return "airplanes.live";
+  return "adsb.lol";
+}
+
+static void describeError(int code, char* msg, size_t len) {
+  if (code == HTTPC_ERROR_CONNECTION_REFUSED)  // DNS, TCP or TLS setup failed
+    snprintf(msg, len, "No connect, %uK free", ESP.getMaxAllocHeap() / 1024);
+  else if (code < 0) snprintf(msg, len, "%s", HTTPClient::errorToString(code).c_str());
+  else if (code == 429) snprintf(msg, len, "Rate limited (429)");
+  else snprintf(msg, len, "HTTP %d", code);
+}
+
+// One attempt against one source. Returns true if the list was parsed.
+static bool fetchFrom(const char* source, int& code, uint16_t& seen, int& retryAfter, char* err, size_t errLen) {
   char url[200];
-  settingsBuildUrl(url, sizeof(url));
-  { Lock l; status.fetching = true; }
-  Serial.printf("[net] GET %s (heap %u, max block %u)\n", url, ESP.getFreeHeap(),
-                ESP.getMaxAllocHeap());
-
-  uint32_t started = millis();
+  settingsBuildUrlFor(source, url, sizeof(url));
+  Serial.printf("[net] GET %s (heap %u, max block %u)\n", url, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   Request req;
-  int code = req.get(url);
-  bool ok = false;
-  uint16_t seen = 0;
-  int retryAfter = 0;
-
+  code = req.get(url);
   if (code == 200) {
-    const char* err = parseAircraftStream(req.stream(), work, settings.lat, settings.lon,
-                                          settings.radiusNm, seen);
-    ok = err == nullptr;
-    if (err) setError(err);
-  } else {
-    char msg[48];
-    if (code == HTTPC_ERROR_CONNECTION_REFUSED)  // DNS, TCP or TLS setup failed
-      snprintf(msg, sizeof(msg), "No connect, %uK free", ESP.getMaxAllocHeap() / 1024);
-    else if (code < 0) snprintf(msg, sizeof(msg), "%s", HTTPClient::errorToString(code).c_str());
-    else if (code == 429) snprintf(msg, sizeof(msg), "Rate limited (429)");
-    else snprintf(msg, sizeof(msg), "HTTP %d", code);
-    setError(msg);
-    if (code == 429) retryAfter = req.retryAfter();
+    const char* e = parseAircraftStream(req.stream(), work, settings.lat, settings.lon,
+                                        settings.radiusNm, seen);
+    if (!e) return true;
+    strlcpy(err, e, errLen);
+    return false;
+  }
+  describeError(code, err, errLen);
+  if (code == 429) retryAfter = req.retryAfter();
+  return false;
+}
+
+static void doFetch() {
+  { Lock l; status.fetching = true; }
+  uint32_t started = millis();
+  const char* cands[3];
+  int n = fetchCandidates(cands);
+  if (backupIdx >= n || (int32_t)(millis() - backupUntil) >= 0) backupIdx = -1;  // rest is over
+
+  bool ok = false;
+  int code = 0, retryAfter = 0, used = -1;
+  uint16_t seen = 0;
+  char err[48] = "", firstErr[48] = "";
+  // Start with the backup in use (if any), else the configured source.
+  int order[3], m = 0;
+  if (backupIdx > 0) order[m++] = backupIdx;
+  for (int i = 0; i < n; i++) if (i != backupIdx || backupIdx <= 0) order[m++] = i;
+  for (int k = 0; k < m && !ok; k++) {
+    int i = order[k];
+    ok = fetchFrom(cands[i], code, seen, retryAfter, err, sizeof(err));
+    if (ok) used = i;
+    else {
+      Serial.printf("[net] %s failed: %s\n", sourceLabel(cands[i]), err);
+      if (!firstErr[0]) strlcpy(firstErr, err, sizeof(firstErr));
+    }
+  }
+  if (ok && used > 0 && backupIdx != used) {
+    backupIdx = used;  // our own source failed: stay on this one for a while
+    backupUntil = millis() + BACKUP_SOURCE_MIN * 60000UL;
+    Serial.printf("[net] using backup source %s for %d min\n", sourceLabel(cands[used]), BACKUP_SOURCE_MIN);
+  }
+  if (ok && used == 0) backupIdx = -1;
+  if (!ok) setError(firstErr);
+
+  {
+    Lock l;
+    strlcpy(status.source, used >= 0 ? sourceLabel(cands[used]) : "", sizeof(status.source));
+    status.onBackup = ok && used > 0;
+    if (status.onBackup) strlcpy(status.backupReason, firstErr, sizeof(status.backupReason));
   }
 
   uint32_t refreshMs = settings.refreshSec * 1000UL;

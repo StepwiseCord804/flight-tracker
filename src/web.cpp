@@ -120,6 +120,11 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   b += "<tr><td>Aircraft in range</td><td>" + String(st.kept) + "</td></tr>";
   b += "<tr><td>Last update</td><td>" + String(buf) + "</td></tr>";
   if (st.error[0]) b += "<tr><td>Problem</td><td style='color:#ff7b7b'>" + esc(st.error) + "</td></tr>";
+  if (st.source[0]) {
+    b += "<tr><td>Data from</td><td>" + esc(st.source);
+    if (st.onBackup) b += "<br><small style='color:#ffb36b'>backup: your source failed (" + esc(st.backupReason) + ")</small>";
+    b += "</td></tr>";
+  }
   b += "<tr><td>WiFi</td><td>" + esc(WiFi.SSID().c_str()) + " (" + String(WiFi.RSSI()) + " dBm)</td></tr>";
   b += "<tr><td>Address</td><td>" + WiFi.localIP().toString() + "</td></tr>";
   snprintf(buf, sizeof(buf), "%lud %luh %lum", millis() / 86400000UL, (millis() / 3600000UL) % 24,
@@ -165,6 +170,9 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   b += String("<div id='u' style='display:") + (custom ? "block" : "none") + "'>";
   b += "<label>Receiver URL</label><input name='url' placeholder='http://192.168.1.50/tar1090/data/aircraft.json' value='" +
        (custom ? esc(src) : String()) + "'></div>";
+  b += String("<label class='chk'><input type='checkbox' name='backup'") +
+       (settings.backupSource ? " checked" : "") +
+       ">If this source fails, use adsb.lol / adsb.fi until it works again</label>";
   b += F("<button type='submit'>Save &amp; restart</button></form>");
   pagePart(b);
 
@@ -184,6 +192,9 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   chk("mil", ALERT_MILITARY, "Military aircraft (blue)");
   chk("rare", ALERT_RARE, "Rare or special types below (purple)");
   chk("heli", ALERT_HELI, "Helicopters (yellow)");
+  chk("apt", ALERT_AIRPORT, "A plane lands at or takes off from a nearby airport (cyan)");
+  b += "<label>Nearby airport = within (nm of home)</label><input name='aptnm' type='number' min='1' "
+       "max='100' value='" + String(settings.airportAlertNm) + "'>";
   b += "<label>Rare types (ICAO type codes, comma separated)</label><textarea name='types' rows='3'>" +
        esc(settings.rareTypes) + "</textarea>";
   b += F("<button type='submit'>Save alerts</button></form>");
@@ -243,6 +254,7 @@ static void handleRoot(const char* message = nullptr, bool error = false,
 }
 
 static void handleSave() {
+  settings.backupSource = server.hasArg("backup");  // saved by settingsApply below
   String srcSel = server.arg("src");
   String src = srcSel == "custom" ? server.arg("url") : srcSel;
   String bright = server.arg("bright");
@@ -266,8 +278,9 @@ static void handleAlerts() {
   if (server.hasArg("mil")) a |= ALERT_MILITARY;
   if (server.hasArg("rare")) a |= ALERT_RARE;
   if (server.hasArg("heli")) a |= ALERT_HELI;
+  if (server.hasArg("apt")) a |= ALERT_AIRPORT;
   const char* err = settingsApplyAlerts(a, server.arg("ohnm").c_str(), server.arg("ohft").c_str(),
-                                        server.arg("types").c_str());
+                                        server.arg("types").c_str(), server.arg("aptnm").c_str());
   handleRoot(err ? err : "Alerts saved", err != nullptr);
 }
 

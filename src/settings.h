@@ -15,6 +15,8 @@ struct Settings {
   // Display
   bool showMap;
   bool autoZoom;
+  bool backupSource;            // switch to another data source if ours fails
+  uint8_t airportAlertNm;       // landed / took-off alerts for airports this close
   uint16_t ldrBright, ldrDark;  // light sensor calibration
 
   // Alerts
@@ -26,9 +28,10 @@ struct Settings {
 
 
 enum : uint8_t {
-  ALERT_OVERHEAD = 1, ALERT_EMERGENCY = 2, ALERT_MILITARY = 4, ALERT_RARE = 8, ALERT_HELI = 16
+  ALERT_OVERHEAD = 1, ALERT_EMERGENCY = 2, ALERT_MILITARY = 4, ALERT_RARE = 8, ALERT_HELI = 16,
+  ALERT_AIRPORT = 32  // landed / took off
 };
-#define DEFAULT_ALERTS (ALERT_OVERHEAD | ALERT_EMERGENCY | ALERT_MILITARY | ALERT_RARE)
+#define DEFAULT_ALERTS (ALERT_OVERHEAD | ALERT_EMERGENCY | ALERT_MILITARY | ALERT_RARE | ALERT_AIRPORT)
 
 extern Settings settings;
 
@@ -36,6 +39,8 @@ void settingsLoad();
 void settingsSave();
 // Builds the request URL for the configured source into buf.
 void settingsBuildUrl(char* buf, size_t len);
+// Same for any source name (adsblol, adsbfi, airplaneslive or an http URL).
+void settingsBuildUrlFor(const char* source, char* buf, size_t len);
 // Connects to WiFi, starting the captive setup portal if there are no saved
 // credentials (or if forcePortal is true). Never returns without WiFi.
 void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char* apName));
@@ -49,7 +54,7 @@ const char* settingsApply(const char* lat, const char* lon, const char* radius,
 // Alerts form on the settings page. Applied immediately (no restart).
 // Returns nullptr on success, otherwise what is wrong.
 const char* settingsApplyAlerts(uint8_t alerts, const char* overheadNm, const char* overheadMaxFt,
-                                const char* rareTypes);
+                                const char* rareTypes, const char* airportNm);
 
 // Display form (map, brightness, auto-zoom).
 const char* settingsApplyDisplay(bool showMap, const char* brightness, bool autoZoom);
