@@ -180,12 +180,17 @@ static bool fetchFrom(const char* source, int radius, int& code, uint16_t& seen,
   settingsBuildUrlFor(source, url, sizeof(url), radius);
   Serial.printf("[net] GET %s (heap %u, max block %u)\n", url, ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   Request req;
+  uint32_t t0 = millis();
   code = req.get(url);
   if (code == 200) {
+    uint32_t t1 = millis();
     diagNet("reading aircraft");
     const char* e = parseAircraftStream(req.stream(), work, settings.lat, settings.lon,
                                         settings.radiusNm, seen);
-    if (!e) return true;
+    if (!e) {
+      Serial.printf("[net] connect and wait for answer %lums, read %lums\n", t1 - t0, millis() - t1);
+      return true;
+    }
     strlcpy(err, e, errLen);
     return false;
   }
