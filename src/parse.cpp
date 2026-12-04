@@ -49,6 +49,8 @@ void copyTrim(char* dst, size_t len, const char* src) {
   for (int i = (int)strlen(dst) - 1; i >= 0 && dst[i] == ' '; i--) dst[i] = 0;
 }
 
+static int clampInt(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+
 static bool isEmergencySquawk(const char* sq) {
   return !strcmp(sq, "7500") || !strcmp(sq, "7600") || !strcmp(sq, "7700");
 }
@@ -99,6 +101,37 @@ static void addAircraft(JsonObject o, AircraftList& out, float homeLat, float ho
   a.seenPos = seenPos;
   a.fetchedMs = nowMs;
 
+  a.altGeomFt = o["alt_geom"].is<float>() ? o["alt_geom"].as<int32_t>() : INT32_MIN;
+  a.selAltFt = o["nav_altitude_mcp"].is<float>()   ? o["nav_altitude_mcp"].as<int32_t>()
+               : o["nav_altitude_fms"].is<float>() ? o["nav_altitude_fms"].as<int32_t>()
+                                                   : INT32_MIN;
+  a.ias = o["ias"].is<float>() ? o["ias"].as<int16_t>() : -1;
+  a.tas = o["tas"].is<float>() ? o["tas"].as<int16_t>() : -1;
+  a.mach1000 = o["mach"].is<float>() ? (uint16_t)roundf(o["mach"].as<float>() * 1000) : 0;
+  a.selHdg = o["nav_heading"].is<float>() ? (int16_t)roundf(o["nav_heading"].as<float>()) % 360 : -1;
+  a.windDir = o["wd"].is<float>() ? o["wd"].as<int16_t>() : -1;
+  a.windKt = o["ws"] | 0;
+  a.oatC = o["oat"].is<float>() ? (int8_t)clampInt(o["oat"].as<int>(), -127, 127) : INT8_MIN;
+  a.rssi = o["rssi"].is<float>() ? (int8_t)clampInt((int)roundf(o["rssi"].as<float>()), -127, -1) : 0;
+  a.dbFlags = o["dbFlags"] | 0;
+
+  const char* src = o["type"] | "";
+  a.source = !strncmp(src, "adsb", 4) ? SRC_ADSB : !strncmp(src, "mlat", 4) ? SRC_MLAT
+           : !strncmp(src, "tisb", 4) ? SRC_TISB : !strncmp(src, "adsr", 4) ? SRC_ADSR
+           : !strncmp(src, "mode_s", 6) ? SRC_MODES : !strncmp(src, "adsc", 4) ? SRC_ADSC
+           : SRC_OTHER;
+
+  a.navModes = 0;
+  for (JsonVariant m : o["nav_modes"].as<JsonArray>()) {
+    const char* s = m | "";
+    if (!strcmp(s, "autopilot")) a.navModes |= NAV_AUTOPILOT;
+    else if (!strcmp(s, "vnav")) a.navModes |= NAV_VNAV;
+    else if (!strcmp(s, "althold")) a.navModes |= NAV_ALTHOLD;
+    else if (!strcmp(s, "approach")) a.navModes |= NAV_APPROACH;
+    else if (!strcmp(s, "lnav")) a.navModes |= NAV_LNAV;
+    else if (!strcmp(s, "tcas")) a.navModes |= NAV_TCAS;
+  }
+
   const char* em = o["emergency"] | "none";
   a.emergency = strcmp(em, "none") != 0 || isEmergencySquawk(a.squawk);
 
@@ -122,7 +155,9 @@ const char* parseAircraftStream(Stream& s, AircraftList& out, float homeLat, flo
   JsonDocument filter;
   for (const char* k : {"hex", "flight", "r", "t", "alt_baro", "alt_geom", "gs", "track",
                         "true_heading", "baro_rate", "geom_rate", "squawk", "emergency",
-                        "category", "lat", "lon", "seen_pos", "seen"})
+                        "category", "lat", "lon", "seen_pos", "seen", "nav_altitude_mcp",
+                        "nav_altitude_fms", "nav_heading", "ias", "tas", "mach", "wd", "ws", "oat",
+                        "rssi", "type", "dbFlags", "nav_modes"})
     filter[k] = true;
 
   if (!seekAircraftArray(s)) return "No aircraft in response";

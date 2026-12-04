@@ -15,23 +15,40 @@ struct NetStatus {
   char error[48] = "";
 };
 
+struct Airport {
+  char code[5];                // IATA (or ICAO if no IATA)
+  char city[24];
+  char name[44];
+  float lat, lon;              // NAN if unknown
+};
+
 struct RouteInfo {
   char key[9];                 // callsign this belongs to
-  bool done;                   // lookup finished (found or not)
-  bool found;
-  char airline[32];
-  char fromIata[5], toIata[5];
-  char fromCity[24], toCity[24];
+  bool done;                   // lookup finished
+  bool found;                  // adsbdb knows this callsign
+  bool error;                  // network/server problem (retried later)
+  uint32_t at;                 // millis() of the lookup
+  char flight[9];              // IATA flight number, e.g. BA123
+  char airline[36];
+  char radio[20];              // airline radio callsign, e.g. SPEEDBIRD
+  Airport from, to;
 };
 
 struct AirframeInfo {
   char hex[7];
   bool done;
   bool found;
-  char maker[24];
-  char model[28];
-  char owner[32];
+  bool error;
+  uint32_t at;
+  char maker[32];
+  char model[32];
+  char icaoType[5];
+  char owner[44];
+  char country[28];
+  char photoUrl[112];          // small thumbnail (airport-data.com), may be empty
 };
+
+enum PhotoState : uint8_t { PHOTO_NONE, PHOTO_LOADING, PHOTO_READY, PHOTO_FAILED };
 
 void netBegin();
 
@@ -50,3 +67,6 @@ void netFetchNow();
 // lookup the first time and return the cached result once done.
 bool netGetRoute(const char* callsign, RouteInfo& out);
 bool netGetAirframe(const char* hex, AirframeInfo& out);
+// Aircraft photo (JPEG thumbnail). Queues the download if needed; once it's
+// ready, calls draw(jpeg, len) while the data is guaranteed to stay valid.
+PhotoState netPhoto(const char* hex, const char* url, void (*draw)(const uint8_t*, size_t));

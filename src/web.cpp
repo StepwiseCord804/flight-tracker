@@ -10,6 +10,16 @@ static WebServer server(80);
 static uint32_t restartAt = 0;
 static bool forgetWifi = false;
 
+// HTTP Basic auth. Returns false (after asking the browser to log in) if the
+// request doesn't carry the right user/password.
+static bool authorized() {
+  if (server.authenticate(WEB_USER, settingsWebPassword())) return true;
+  server.requestAuthentication(BASIC_AUTH, "Flight Tracker",
+                               "Log in as admin with the password shown on the tracker "
+                               "(tap FLIGHTS on the radar).");
+  return false;
+}
+
 static String esc(const char* s) {
   String o;
   for (; *s; s++) {
@@ -134,6 +144,16 @@ static void handleRoot(const char* message = nullptr, bool error = false,
        (custom ? esc(src) : String()) + "'></div>";
   b += F("<button type='submit'>Save &amp; restart</button></form>");
 
+  // Password
+  b += F("<h2>Settings page password</h2><form class='card' method='post' action='/password'>"
+         "<label>New password (6-32 characters)</label>"
+         "<input name='pw' type='password' autocomplete='new-password' minlength='6' maxlength='32'>"
+         "<label>Type it again</label>"
+         "<input name='pw2' type='password' autocomplete='new-password' minlength='6' maxlength='32'>"
+         "<small>Username is <b>" WEB_USER "</b>. Forgot it? Tap <b>FLIGHTS</b> on the "
+         "tracker's radar screen to see it.</small>"
+         "<button class='alt' type='submit'>Change password</button></form>");
+
   // Other actions
   b += F("<h2>Other</h2><div class='card'>"
          "<form method='post' action='/restart'><button class='alt'>Restart tracker</button></form>"
@@ -161,19 +181,38 @@ static void handleSave() {
   restartAt = millis() + 800;
 }
 
+static void handlePassword() {
+  String pw = server.arg("pw"), pw2 = server.arg("pw2");
+  if (pw != pw2) {
+    handleRoot("The two passwords don't match", true);
+    return;
+  }
+  const char* err = settingsSetWebPassword(pw.c_str());
+  if (err) {
+    handleRoot(err, true);
+    return;
+  }
+  // The browser has to log in again with the new password.
+  sendPage(F("<div class='msg ok'>Password changed. <a href='/'>Log in again</a> with the new "
+             "password.</div>"));
+}
+
 void webBegin() {
   // WiFi power saving makes the board slow to answer (or time out on)
   // incoming connections; it runs from USB, so keep the radio awake.
   WiFi.setSleep(false);
   if (MDNS.begin(WEB_HOSTNAME)) MDNS.addService("http", "tcp", 80);
   else Serial.println("[web] mDNS failed to start");
-  server.on("/", HTTP_GET, []() { handleRoot(); });
-  server.on("/save", HTTP_POST, handleSave);
+  server.on("/", HTTP_GET, []() { if (authorized()) handleRoot(); });
+  server.on("/save", HTTP_POST, []() { if (authorized()) handleSave(); });
+  server.on("/password", HTTP_POST, []() { if (authorized()) handlePassword(); });
   server.on("/restart", HTTP_POST, []() {
+    if (!authorized()) return;
     sendPage(F("<div class='msg ok'>Restarting&hellip;</div><script>setTimeout(()=>location='/',9000)</script>"));
     restartAt = millis() + 800;
   });
   server.on("/forget", HTTP_POST, []() {
+    if (!authorized()) return;
     sendPage(F("<div class='msg ok'>WiFi forgotten. On your phone, join the <b>" SETUP_AP_NAME
                "</b> network using the password on the tracker's screen.</div>"));
     forgetWifi = true;

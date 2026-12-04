@@ -29,6 +29,13 @@ void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char* apName))
 const char* settingsApply(const char* lat, const char* lon, const char* radius,
                           const char* refresh, const char* source, const char* brightness);
 
+// Login for the settings web page: user "admin", password defaults to the
+// setup WiFi password until changed on the page.
+#define WEB_USER "admin"
+const char* settingsWebPassword();
+// Returns nullptr on success, otherwise what is wrong with the password.
+const char* settingsSetWebPassword(const char* pw);
+
 // Password of the setup WiFi network (SETUP_AP_PASSWORD, or a per-board one).
 const char* settingsApPassword();
 

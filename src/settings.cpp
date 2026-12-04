@@ -80,6 +80,30 @@ const char* settingsApPassword() {
   return pw;
 }
 
+static char webPass[33] = "";
+
+const char* settingsWebPassword() {
+  if (!webPass[0]) {
+    prefs.begin("flights", true);
+    String p = prefs.getString("webpass", "");
+    prefs.end();
+    strlcpy(webPass, p.length() ? p.c_str() : settingsApPassword(), sizeof(webPass));
+  }
+  return webPass;
+}
+
+const char* settingsSetWebPassword(const char* pw) {
+  size_t n = strlen(pw);
+  if (n < 6 || n > 32) return "Password must be 6 to 32 characters";
+  for (const char* c = pw; *c; c++)
+    if (*c < 33 || *c > 126) return "Password can't contain spaces or special symbols";
+  strlcpy(webPass, pw, sizeof(webPass));
+  prefs.begin("flights", false);
+  prefs.putString("webpass", webPass);
+  prefs.end();
+  return nullptr;
+}
+
 static bool parseNum(const char* s, double lo, double hi, double& out) {
   if (!s) return false;
   while (isspace((uint8_t)*s)) s++;

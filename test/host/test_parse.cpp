@@ -52,7 +52,7 @@ int main(int argc, char** argv) {
 
   printf("inline readsb sample\n");
   std::string sample = R"({"ac":[
-{"hex":"440bcf","type":"adsb_icao","flight":"BCS2696 ","r":"OE-LNZ","t":"B752","alt_baro":2050,"gs":173.5,"track":74.28,"baro_rate":-896,"squawk":"4427","emergency":"none","category":"A4","nav_modes":["approach","tcas"],"lat":51.843933,"lon":-0.546199,"seen_pos":0.337,"mlat":[],"seen":0.9},
+{"hex":"440bcf","type":"adsb_icao","flight":"BCS2696 ","r":"OE-LNZ","t":"B752","alt_baro":2050,"gs":173.5,"track":74.28,"baro_rate":-896,"squawk":"4427","emergency":"none","category":"A4","nav_modes":["approach","tcas"],"ias":169,"tas":172,"mach":0.264,"wd":175,"ws":20,"oat":-5,"rssi":-18.2,"nav_altitude_mcp":3008,"dbFlags":1,"lat":51.843933,"lon":-0.546199,"seen_pos":0.337,"mlat":[],"seen":0.9},
 {"hex":"42594f","flight":"SQUID24 ","alt_baro":"ground","gs":20.5,"lat":51.463243,"lon":-0.473099,"seen_pos":3.2},
 {"hex":"~2b0001","alt_baro":35000,"lat":51.5,"lon":-0.40,"seen":1.0,"squawk":"7700"},
 {"hex":"abcdef","alt_baro":12000,"lat":55.0,"lon":-0.40},
@@ -76,6 +76,14 @@ int main(int argc, char** argv) {
     CHECK(fabsf(list.ac[1].bearing - 351.0f) < 1.0f);      // API said dir 351.0
     CHECK(!list.ac[1].emergency);
     CHECK(isnan(list.ac[0].gs) && isnan(list.ac[0].track));
+    CHECK(list.ac[1].source == SRC_ADSB);
+    CHECK(list.ac[1].navModes == (NAV_APPROACH | NAV_TCAS));
+    CHECK(list.ac[1].selAltFt == 3008);
+    CHECK(list.ac[1].ias == 169 && list.ac[1].tas == 172 && list.ac[1].mach1000 == 264);
+    CHECK(list.ac[1].windDir == 175 && list.ac[1].windKt == 20);
+    CHECK(list.ac[1].oatC == -5 && list.ac[1].rssi == -18);
+    CHECK(list.ac[1].dbFlags == 1);
+    CHECK(list.ac[0].selAltFt == INT32_MIN && list.ac[0].ias == -1 && list.ac[0].oatC == INT8_MIN);
   }
 
   printf("dump1090-fa style (spaces, \"aircraft\" key)\n");

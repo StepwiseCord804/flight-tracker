@@ -23,11 +23,31 @@ struct Aircraft {
   float distNm;       // from home, at fetch time
   float bearing;      // from home, at fetch time
 
+  // Extra data shown on the detail pages. Not every aircraft sends all of it.
+  int32_t altGeomFt;  // GPS altitude (INT32_MIN = unknown)
+  int32_t selAltFt;   // altitude selected on the autopilot (INT32_MIN = unknown)
+  int16_t ias, tas;   // indicated / true airspeed, kt (-1 = unknown)
+  uint16_t mach1000;  // Mach x 1000 (0 = unknown)
+  int16_t selHdg;     // heading selected on the autopilot (-1 = unknown)
+  int16_t windDir;    // degrees (-1 = unknown)
+  int16_t windKt;
+  int8_t oatC;        // outside air temperature (INT8_MIN = unknown)
+  int8_t rssi;        // signal strength, dBFS (0 = unknown)
+  uint8_t source;     // SRC_* below
+  uint8_t dbFlags;    // DBF_* below
+  uint8_t navModes;   // NAV_* below
+
   const char* label() const {
     if (callsign[0]) return callsign;
     if (reg[0]) return reg;
     return hex;
   }
+};
+
+enum : uint8_t { SRC_OTHER, SRC_ADSB, SRC_MLAT, SRC_TISB, SRC_ADSR, SRC_MODES, SRC_ADSC };
+enum : uint8_t { DBF_MILITARY = 1, DBF_INTERESTING = 2, DBF_PIA = 4, DBF_LADD = 8 };
+enum : uint8_t {
+  NAV_AUTOPILOT = 1, NAV_VNAV = 2, NAV_ALTHOLD = 4, NAV_APPROACH = 8, NAV_LNAV = 16, NAV_TCAS = 32
 };
 
 struct AircraftList {

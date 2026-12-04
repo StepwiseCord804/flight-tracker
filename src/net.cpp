@@ -65,6 +65,8 @@ class Request {
     return code;
   }
   Stream& stream() { return *body; }
+  int size() { return http.getSize(); }
+  bool connected() { return http.connected(); }
   int retryAfter() { return http.header("Retry-After").toInt(); }
   ~Request() {
     delete body;
@@ -132,8 +134,18 @@ static void doFetch() {
 }
 
 // ---------------------------------------------------------------------------
-// adsbdb.com lookups
+// adsbdb.com lookups (route, airframe) and photo download
 // ---------------------------------------------------------------------------
+static const uint32_t LOOKUP_RETRY_MS = 30000;
+
+static void readAirport(JsonObject o, Airport& ap) {
+  copyTrim(ap.code, sizeof(ap.code), o["iata_code"] | (o["icao_code"] | "?"));
+  copyTrim(ap.city, sizeof(ap.city), o["municipality"] | "");
+  copyTrim(ap.name, sizeof(ap.name), o["name"] | "");
+  ap.lat = o["latitude"].is<float>() ? o["latitude"].as<float>() : NAN;
+  ap.lon = o["longitude"].is<float>() ? o["longitude"].as<float>() : NAN;
+}
+
 static void lookupRoute(const char* cs) {
   RouteInfo r;
   memset(&r, 0, sizeof(r));
@@ -146,32 +158,36 @@ static void lookupRoute(const char* cs) {
   if (code == 200) {
     JsonDocument filter;
     JsonObject fr = filter["response"]["flightroute"].to<JsonObject>();
+    fr["callsign_iata"] = true;
     fr["airline"]["name"] = true;
-    for (const char* k : {"origin", "destination"}) {
-      fr[k]["iata_code"] = true;
-      fr[k]["icao_code"] = true;
-      fr[k]["municipality"] = true;
-    }
+    fr["airline"]["callsign"] = true;
+    for (const char* k : {"origin", "destination"})
+      for (const char* f : {"iata_code", "icao_code", "municipality", "name", "latitude", "longitude"})
+        fr[k][f] = true;
     JsonDocument doc;
     if (!deserializeJson(doc, req.stream(), DeserializationOption::Filter(filter))) {
       JsonObject f = doc["response"]["flightroute"];
       if (!f.isNull()) {
         r.found = true;
+        copyTrim(r.flight, sizeof(r.flight), f["callsign_iata"] | "");
         copyTrim(r.airline, sizeof(r.airline), f["airline"]["name"] | "");
-        copyTrim(r.fromIata, sizeof(r.fromIata), f["origin"]["iata_code"] | (f["origin"]["icao_code"] | "?"));
-        copyTrim(r.toIata, sizeof(r.toIata), f["destination"]["iata_code"] | (f["destination"]["icao_code"] | "?"));
-        copyTrim(r.fromCity, sizeof(r.fromCity), f["origin"]["municipality"] | "");
-        copyTrim(r.toCity, sizeof(r.toCity), f["destination"]["municipality"] | "");
+        copyTrim(r.radio, sizeof(r.radio), f["airline"]["callsign"] | "");
+        readAirport(f["origin"], r.from);
+        readAirport(f["destination"], r.to);
       }
+    } else {
+      r.error = true;
     }
+  } else if (code != 404) {  // 404 = callsign not in the database
+    r.error = true;
   }
-  // 404 = unknown callsign -> cache as not found. Other errors: also cache so
-  // we don't hammer the service; it'll be retried once evicted.
+  Serial.printf("[route] %s -> %d%s\n", cs, code, r.found ? "" : r.error ? " (error)" : " (unknown)");
   r.done = true;
+  r.at = millis();
   Lock l;
   routeCache[routeNext] = r;
   routeNext = (routeNext + 1) % CACHE_N;
-  pendingRoute[0] = 0;
+  if (!strcmp(pendingRoute, cs)) pendingRoute[0] = 0;
 }
 
 static void lookupAirframe(const char* hex) {
@@ -182,12 +198,13 @@ static void lookupAirframe(const char* hex) {
   char url[96];
   snprintf(url, sizeof(url), "https://api.adsbdb.com/v0/aircraft/%s", hex);
   Request req;
-  if (req.get(url) == 200) {
+  int code = req.get(url);
+  if (code == 200) {
     JsonDocument filter;
     JsonObject f = filter["response"]["aircraft"].to<JsonObject>();
-    f["manufacturer"] = true;
-    f["type"] = true;
-    f["registered_owner"] = true;
+    for (const char* k : {"manufacturer", "type", "icao_type", "registered_owner",
+                          "registered_owner_country_name", "url_photo_thumbnail"})
+      f[k] = true;
     JsonDocument doc;
     if (!deserializeJson(doc, req.stream(), DeserializationOption::Filter(filter))) {
       JsonObject o = doc["response"]["aircraft"];
@@ -195,22 +212,104 @@ static void lookupAirframe(const char* hex) {
         a.found = true;
         copyTrim(a.maker, sizeof(a.maker), o["manufacturer"] | "");
         copyTrim(a.model, sizeof(a.model), o["type"] | "");
+        copyTrim(a.icaoType, sizeof(a.icaoType), o["icao_type"] | "");
         copyTrim(a.owner, sizeof(a.owner), o["registered_owner"] | "");
+        copyTrim(a.country, sizeof(a.country), o["registered_owner_country_name"] | "");
+        copyTrim(a.photoUrl, sizeof(a.photoUrl), o["url_photo_thumbnail"] | "");
       }
+    } else {
+      a.error = true;
     }
+  } else if (code != 404) {
+    a.error = true;
   }
+  Serial.printf("[aircraft] %s -> %d%s\n", hex, code, a.found ? "" : a.error ? " (error)" : " (unknown)");
   a.done = true;
+  a.at = millis();
   Lock l;
   frameCache[frameNext] = a;
   frameNext = (frameNext + 1) % CACHE_N;
-  pendingFrame[0] = 0;
+  if (!strcmp(pendingFrame, hex)) pendingFrame[0] = 0;
+}
+
+// One photo is kept at a time (only the open detail page needs it).
+static const size_t PHOTO_MAX = 32 * 1024;
+static struct {
+  char hex[7];
+  uint8_t* data;
+  size_t len;
+  PhotoState state;
+  uint32_t at;
+} photo = {"", nullptr, 0, PHOTO_NONE, 0};
+static char pendingPhotoHex[7] = "";
+static char pendingPhotoUrl[112] = "";
+
+static void downloadPhoto(const char* hex, const char* url) {
+  uint8_t* buf = nullptr;
+  size_t len = 0;
+  Request req;
+  int code = req.get(url);
+  if (code == 200) {
+    int size = req.size();  // -1 if the server didn't say
+    size_t cap = (size > 0 && (size_t)size <= PHOTO_MAX) ? size : PHOTO_MAX;
+    if (size <= 0 || (size_t)size <= PHOTO_MAX) buf = (uint8_t*)malloc(cap);
+    if (buf) {
+      Stream& s = req.stream();
+      uint32_t t0 = millis();
+      while (len < cap) {
+        int c = s.read();
+        if (c >= 0) {
+          buf[len++] = (uint8_t)c;
+          t0 = millis();
+          continue;
+        }
+        if (size > 0 && len >= (size_t)size) break;              // got it all
+        if (!req.connected() && s.available() <= 0) break;       // server closed
+        if (millis() - t0 > STREAM_TIMEOUT_MS) break;            // stalled
+        delay(2);
+      }
+      // A JPEG ends with FF D9; anything else is a truncated download.
+      if (len < 4 || buf[len - 2] != 0xFF || buf[len - 1] != 0xD9) {
+        free(buf);
+        buf = nullptr;
+      }
+    }
+  }
+  Serial.printf("[photo] %s -> %d, %u bytes%s\n", hex, code, (unsigned)len, buf ? "" : " (failed)");
+  Lock l;
+  free(photo.data);
+  strlcpy(photo.hex, hex, sizeof(photo.hex));
+  photo.data = buf;
+  photo.len = buf ? len : 0;
+  photo.state = buf ? PHOTO_READY : PHOTO_FAILED;
+  photo.at = millis();
+  if (!strcmp(pendingPhotoHex, hex)) pendingPhotoHex[0] = 0;
+}
+
+PhotoState netPhoto(const char* hex, const char* url, void (*draw)(const uint8_t*, size_t)) {
+  if (!url || !url[0]) return PHOTO_NONE;
+  Lock l;
+  if (!strcmp(photo.hex, hex)) {
+    if (photo.state == PHOTO_READY) {
+      if (draw) draw(photo.data, photo.len);
+      return PHOTO_READY;
+    }
+    if (photo.state == PHOTO_FAILED && millis() - photo.at < LOOKUP_RETRY_MS) return PHOTO_FAILED;
+  }
+  strlcpy(pendingPhotoHex, hex, sizeof(pendingPhotoHex));
+  strlcpy(pendingPhotoUrl, url, sizeof(pendingPhotoUrl));
+  return PHOTO_LOADING;
 }
 
 bool netGetRoute(const char* cs, RouteInfo& out) {
   if (!ENABLE_ROUTE_LOOKUP || !cs || !cs[0]) return false;
   Lock l;
-  for (auto& r : routeCache)
-    if (r.done && strcmp(r.key, cs) == 0) { out = r; return true; }
+  for (auto& r : routeCache) {
+    if (!r.done || strcmp(r.key, cs) != 0) continue;
+    if (r.error && millis() - r.at > LOOKUP_RETRY_MS) { r.done = false; break; }  // retry
+    out = r;
+    return true;
+  }
   strlcpy(pendingRoute, cs, sizeof(pendingRoute));
   return false;
 }
@@ -218,8 +317,12 @@ bool netGetRoute(const char* cs, RouteInfo& out) {
 bool netGetAirframe(const char* hex, AirframeInfo& out) {
   if (!ENABLE_ROUTE_LOOKUP || !hex || !hex[0]) return false;
   Lock l;
-  for (auto& a : frameCache)
-    if (a.done && strcmp(a.hex, hex) == 0) { out = a; return true; }
+  for (auto& a : frameCache) {
+    if (!a.done || strcmp(a.hex, hex) != 0) continue;
+    if (a.error && millis() - a.at > LOOKUP_RETRY_MS) { a.done = false; break; }
+    out = a;
+    return true;
+  }
   strlcpy(pendingFrame, hex, sizeof(pendingFrame));
   return false;
 }
@@ -245,14 +348,17 @@ static void netTask(void*) {
       doFetch();
     }
 
-    char cs[9], hex[7];
+    char cs[9], hex[7], phex[7], purl[112];
     {
       Lock l;
       strlcpy(cs, pendingRoute, sizeof(cs));
       strlcpy(hex, pendingFrame, sizeof(hex));
+      strlcpy(phex, pendingPhotoHex, sizeof(phex));
+      strlcpy(purl, pendingPhotoUrl, sizeof(purl));
     }
     if (cs[0]) lookupRoute(cs);
     if (hex[0]) lookupAirframe(hex);
+    if (phex[0]) downloadPhoto(phex, purl);
 
     vTaskDelay(pdMS_TO_TICKS(100));
   }

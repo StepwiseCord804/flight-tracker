@@ -7,6 +7,7 @@
 #include <WiFi.h>
 #include <TFT_eSPI.h>
 #include <XPT2046_Touchscreen.h>
+#include <TJpg_Decoder.h>
 
 // ---------------------------------------------------------------------------
 // Layout (landscape 320 x 240)
@@ -485,8 +486,29 @@ static void drawPanelDynamic() {
 static void showSettingsAddress() {
   char ip[40];
   snprintf(ip, sizeof(ip), "http://%s", WiFi.localIP().toString().c_str());
-  uiSplash("Settings page", ip, "or http://" WEB_HOSTNAME ".local");
-  infoUntil = millis() + 6000;
+  tft.fillScreen(C_BG);
+  tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_ACCENT, C_BG);
+  tft.drawString("Settings page", SCR_W / 2, 30, 4);
+  tft.setTextColor(TFT_YELLOW, C_BG);
+  tft.drawString(ip, SCR_W / 2, 72, 4);
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString("or http://" WEB_HOSTNAME ".local", SCR_W / 2, 100, 2);
+  tft.setTextColor(TFT_WHITE, C_BG);
+  tft.drawString("Username", SCR_W / 2 - 70, 140, 2);
+  tft.drawString("Password", SCR_W / 2 + 70, 140, 2);
+  tft.setTextColor(TFT_YELLOW, C_BG);
+  tft.drawString(WEB_USER, SCR_W / 2 - 70, 164, 4);
+  const char* pw = settingsWebPassword();
+  if (tft.textWidth(pw, 4) <= 150) tft.drawString(pw, SCR_W / 2 + 70, 164, 4);
+  else if (tft.textWidth(pw, 2) <= 150) tft.drawString(pw, SCR_W / 2 + 70, 164, 2);
+  else {
+    tft.setTextDatum(MC_DATUM);
+    tft.drawString(pw, SCR_W / 2, 186, 2);  // very long: full width, own line
+  }
+  tft.setTextColor(C_DIM, C_BG);
+  tft.drawString("Tap anywhere to go back", SCR_W / 2, 210, 2);
+  infoUntil = millis() + 15000;
 }
 
 static void radarTap(int x, int y) {
@@ -623,126 +645,420 @@ static void listTap(int x, int y) {
 }
 
 // ---------------------------------------------------------------------------
-// Detail view
+// Detail view: three pages about the selected aircraft
 // ---------------------------------------------------------------------------
+enum DetailPage : uint8_t { P_FLIGHT, P_DATA, P_AIRCRAFT, P_COUNT };
 static View detailBack = V_RADAR;
-static uint32_t detailSig = 0;
+static uint8_t detailPage = P_FLIGHT;
+static bool detailClear = true;     // wipe and redraw everything
+static uint32_t detailSig = 0;      // state the screen currently shows
+static bool photoDrawn = false;
+static uint32_t lastHeardDrawn = 0;
+static const int DB_W = SCR_W / 4;  // bottom bar: BACK | PAGE | < PREV | NEXT >
+static const int HDR_H = 50;
 
-static void field(int x, int y, const char* label, const char* value, uint16_t col = TFT_WHITE) {
-  tft.setTextDatum(TL_DATUM);
-  tft.setTextColor(C_DIM, C_BG);
-  tft.drawString(label, x, y, 1);
-  tft.setTextColor(col, C_BG);
-  tft.drawString(value, x, y + 10, 2);
+// Photo box on the AIRCRAFT page
+static const int PH_X = 8, PH_Y = 56, PH_W = 150, PH_H = 100;
+static int photoOffX = 0, photoOffY = 0;
+
+static bool jpegBlock(int16_t x, int16_t y, uint16_t w, uint16_t h, uint16_t* bitmap) {
+  if (y >= PH_Y + PH_H) return false;  // below the box: stop decoding
+  if (x >= PH_X + PH_W) return true;
+  if (y + h > PH_Y + PH_H) h = PH_Y + PH_H - y;
+  tft.pushImage(x, y, w, h, bitmap);
+  return true;
 }
 
-static void drawDetail() {
-  int idx = findSelected();
-  bool live = idx >= 0;
-  if (live) selCopy = list.ac[idx];
-  const Aircraft& a = selCopy;
-  char buf[48], b2[24];
+static void drawPhoto(const uint8_t* jpg, size_t len) {
+  uint16_t w = 0, h = 0;
+  TJpgDec.getJpgSize(&w, &h, jpg, len);
+  int ox = w < PH_W ? (PH_W - w) / 2 : 0, oy = h < PH_H ? (PH_H - h) / 2 : 0;
+  tft.fillRect(PH_X, PH_Y, PH_W, PH_H, C_BG);
+  TJpgDec.drawJpg(PH_X + ox, PH_Y + oy, jpg, len);
+}
 
+// Draws text cut to fit maxW pixels ("..." added), padding the rest of the
+// width with the background so old text is overwritten without flicker.
+static void putText(const char* text, int x, int y, int font, uint16_t col, int maxW,
+                    uint8_t datum = TL_DATUM) {
+  char buf[64];
+  strlcpy(buf, text, sizeof(buf));
+  if (tft.textWidth(buf, font) > maxW) {
+    int n = strlen(buf);
+    while (n > 0 && tft.textWidth(buf, font) > maxW) {
+      buf[--n] = 0;
+      if (n >= 2) { buf[n - 1] = '.'; buf[n - 2] = '.'; }
+    }
+  }
+  tft.setTextDatum(datum);
+  tft.setTextColor(col, C_BG);
+  tft.setTextPadding(maxW);
+  tft.drawString(buf, x, y, font);
+  tft.setTextPadding(0);
+}
+
+static const int COL_W = 100;
+static void field(int x, int y, const char* label, const char* value, uint16_t col = TFT_WHITE,
+                  int w = COL_W) {
+  putText(label, x, y, 1, C_DIM, w);
+  putText(value, x, y + 10, 2, col, w);
+}
+
+static const char* categoryName(const char* c) {
+  static const struct { const char* code; const char* name; } cats[] = {
+      {"A1", "Light aircraft"}, {"A2", "Small aircraft"}, {"A3", "Large aircraft"},
+      {"A4", "Large (B757)"}, {"A5", "Heavy aircraft"}, {"A6", "High performance"},
+      {"A7", "Helicopter"}, {"B1", "Glider"}, {"B2", "Balloon / airship"},
+      {"B3", "Parachutist"}, {"B4", "Ultralight"}, {"B6", "Drone"}, {"B7", "Spacecraft"},
+      {"C1", "Emergency vehicle"}, {"C2", "Service vehicle"}, {"C3", "Obstacle"}};
+  for (auto& k : cats)
+    if (!strcmp(c, k.code)) return k.name;
+  return c[0] ? c : "-";
+}
+
+static const char* sourceName(uint8_t s) {
+  switch (s) {
+    case SRC_ADSB: return "ADS-B";
+    case SRC_MLAT: return "MLAT";
+    case SRC_TISB: return "TIS-B";
+    case SRC_ADSR: return "ADS-R";
+    case SRC_MODES: return "Mode S";
+    case SRC_ADSC: return "ADS-C";
+    default: return "-";
+  }
+}
+
+static void fmtDuration(float hours, char* buf, size_t len) {
+  int m = (int)roundf(hours * 60);
+  if (m < 60) snprintf(buf, len, "%d min", m);
+  else snprintf(buf, len, "%dh %02dm", m / 60, m % 60);
+}
+
+// Which lookups have finished: folded into the redraw signature.
+struct DetailInfo {
+  bool live;
+  bool haveRoute, haveFrame;
   RouteInfo route;
-  bool haveRoute = a.callsign[0] && netGetRoute(a.callsign, route);
   AirframeInfo frame;
-  bool haveFrame = netGetAirframe(a.hex, frame);
+  PhotoState photo;
+};
 
-  tft.fillScreen(C_BG);
+static void gatherDetail(DetailInfo& d) {
+  int idx = findSelected();
+  d.live = idx >= 0;
+  if (d.live) selCopy = list.ac[idx];
+  d.haveRoute = selCopy.callsign[0] && netGetRoute(selCopy.callsign, d.route);
+  d.haveFrame = netGetAirframe(selCopy.hex, d.frame);
+  d.photo = PHOTO_NONE;
+  if (d.haveFrame && d.frame.found) d.photo = netPhoto(selCopy.hex, d.frame.photoUrl, nullptr);
+}
 
-  // Header
+static uint32_t detailSignature(const DetailInfo& d) {
+  uint32_t s = list.version;
+  s = s * 31 + detailPage;
+  s = s * 31 + d.live;
+  s = s * 31 + (d.haveRoute ? 1 + d.route.found + 2 * d.route.error : 0);
+  s = s * 31 + (d.haveFrame ? 1 + d.frame.found + 2 * d.frame.error : 0);
+  s = s * 31 + d.photo;
+  return s;
+}
+
+static void drawDetailHeader(const Aircraft& a, const DetailInfo& d) {
+  tft.fillRect(0, 0, SCR_W, HDR_H, C_BG);
   tft.setTextDatum(TL_DATUM);
   tft.setTextColor(a.emergency ? TFT_RED : TFT_WHITE, C_BG);
-  tft.drawString(a.label(), 8, 6, 4);
+  tft.drawString(a.label(), 8, 4, 4);
+  int x = 8 + tft.textWidth(a.label(), 4) + 8;
+  if (d.haveRoute && d.route.found && d.route.flight[0] && strcmp(d.route.flight, a.callsign)) {
+    tft.setTextColor(C_DIM, C_BG);
+    tft.drawString(d.route.flight, x, 11, 2);
+  }
+  const char* type = a.type[0] ? a.type : (d.haveFrame && d.frame.icaoType[0]) ? d.frame.icaoType : "";
   tft.setTextDatum(TR_DATUM);
   tft.setTextColor(C_ACCENT, C_BG);
-  tft.drawString(a.type[0] ? a.type : "", SCR_W - 8, 6, 4);
+  tft.drawString(type, SCR_W - 8, 4, 4);
 
-  tft.setTextDatum(TL_DATUM);
-  tft.setTextColor(C_DIM, C_BG);
-  if (haveRoute && route.found && route.airline[0]) tft.drawString(route.airline, 8, 33, 2);
-  else if (haveFrame && frame.found && frame.owner[0]) tft.drawString(frame.owner, 8, 33, 2);
-  if (!live) {
+  // Second line: airline (or owner) + tags
+  char tags[40] = "";
+  if (!d.live) strlcat(tags, "OUT OF RANGE ", sizeof(tags));
+  if (a.emergency) strlcat(tags, "EMERGENCY ", sizeof(tags));
+  if (a.dbFlags & DBF_MILITARY) strlcat(tags, "MILITARY ", sizeof(tags));
+  int tagW = 0;
+  if (tags[0]) {
+    tags[strlen(tags) - 1] = 0;
     tft.setTextDatum(TR_DATUM);
-    tft.setTextColor(TFT_ORANGE, C_BG);
-    tft.drawString("out of range", SCR_W - 8, 36, 1);
+    tft.setTextColor(d.live ? TFT_RED : TFT_ORANGE, C_BG);
+    tft.drawString(tags, SCR_W - 8, 34, 1);
+    tagW = tft.textWidth(tags, 1) + 8;
   }
+  char line[64] = "";
+  if (d.haveRoute && d.route.found && d.route.airline[0]) {
+    strlcpy(line, d.route.airline, sizeof(line));
+    if (d.route.radio[0]) { strlcat(line, " - \"", sizeof(line)); strlcat(line, d.route.radio, sizeof(line)); strlcat(line, "\"", sizeof(line)); }
+  } else if (d.haveFrame && d.frame.found && d.frame.owner[0]) {
+    strlcpy(line, d.frame.owner, sizeof(line));
+  }
+  putText(line, 8, 31, 2, C_DIM, SCR_W - 16 - tagW);
+  tft.drawFastHLine(8, HDR_H - 2, SCR_W - 16, C_RING);
+}
 
-  // Route
-  tft.drawFastHLine(8, 52, SCR_W - 16, C_RING);
+static void drawRouteBlock(const Aircraft& a, const DetailInfo& d) {
+  const int y0 = HDR_H, h = 56;
+  tft.fillRect(0, y0, SCR_W, h, C_BG);
   tft.setTextDatum(MC_DATUM);
+  tft.setTextColor(C_DIM, C_BG);
   if (!ENABLE_ROUTE_LOOKUP || !a.callsign[0]) {
-    tft.setTextColor(C_DIM, C_BG);
-    tft.drawString("No route information", SCR_W / 2, 74, 2);
-  } else if (!haveRoute) {
-    tft.setTextColor(C_DIM, C_BG);
-    tft.drawString("Looking up route...", SCR_W / 2, 74, 2);
-  } else if (!route.found) {
-    tft.setTextColor(C_DIM, C_BG);
-    tft.drawString("Route unknown", SCR_W / 2, 74, 2);
-  } else {
-    tft.setTextColor(TFT_WHITE, C_BG);
-    tft.drawString(route.fromIata, 70, 68, 4);
-    tft.drawString(route.toIata, SCR_W - 70, 68, 4);
-    // arrow
-    tft.drawFastHLine(120, 68, 80, C_ACCENT);
-    tft.fillTriangle(200, 63, 200, 73, 208, 68, C_ACCENT);
-    tft.setTextColor(C_DIM, C_BG);
-    tft.drawString(route.fromCity, 70, 90, 1);
-    tft.drawString(route.toCity, SCR_W - 70, 90, 1);
+    tft.drawString("No callsign, so no route information", SCR_W / 2, y0 + 26, 2);
+    return;
   }
-  tft.drawFastHLine(8, 100, SCR_W - 16, C_RING);
+  if (!d.haveRoute) {
+    tft.drawString("Looking up route...", SCR_W / 2, y0 + 26, 2);
+    return;
+  }
+  if (!d.route.found) {
+    tft.drawString(d.route.error ? "Route lookup failed - retrying" : "Route not in database",
+                   SCR_W / 2, y0 + 26, 2);
+    return;
+  }
+  const RouteInfo& r = d.route;
+  tft.setTextColor(TFT_WHITE, C_BG);
+  tft.drawString(r.from.code, 40, y0 + 16, 4);
+  tft.drawString(r.to.code, SCR_W - 40, y0 + 16, 4);
+  putText(r.from.city[0] ? r.from.city : r.from.name, 40, y0 + 36, 1, C_DIM, 76, MC_DATUM);
+  putText(r.to.city[0] ? r.to.city : r.to.name, SCR_W - 40, y0 + 36, 1, C_DIM, 76, MC_DATUM);
 
-  // Data grid
-  const int c1 = 8, c2 = 112, c3 = 216, r1 = 106, r2 = 140, r3 = 174;
-  uint16_t ac = altColor(a);
+  // Progress bar between the airports
+  const int bx = 84, bw = SCR_W - 2 * bx, by = y0 + 16;
+  bool coords = !isnan(r.from.lat) && !isnan(r.to.lat);
+  float flown = 0, togo = 0, total = 0;
+  if (coords) {
+    float lat, lon;
+    currentPos(a, lat, lon);
+    flown = geo::distanceNm(r.from.lat, r.from.lon, lat, lon);
+    togo = geo::distanceNm(lat, lon, r.to.lat, r.to.lon);
+    total = geo::distanceNm(r.from.lat, r.from.lon, r.to.lat, r.to.lon);
+  }
+  float frac = (flown + togo) > 1 ? flown / (flown + togo) : 0;
+  tft.drawFastHLine(bx, by, bw, C_RING_TXT);
+  tft.fillCircle(bx, by, 2, C_RING_TXT);
+  tft.fillCircle(bx + bw, by, 2, C_RING_TXT);
+  if (coords) {
+    int px = bx + (int)(frac * bw);
+    tft.drawFastHLine(bx, by - 1, px - bx, C_ACCENT);
+    tft.drawFastHLine(bx, by, px - bx, C_ACCENT);
+    tft.drawFastHLine(bx, by + 1, px - bx, C_ACCENT);
+    tft.fillTriangle(px + 6, by, px - 4, by - 5, px - 4, by + 5, TFT_WHITE);
+
+    char buf[48], dur[16];
+    // A route far longer than the direct line usually means adsbdb has an
+    // outdated route for a reused callsign.
+    bool doubtful = flown + togo > total * 1.3f + 150;
+    if (doubtful) strcpy(buf, "route may be out of date");
+    else if (a.onGround && flown < 5) strcpy(buf, "at departure airport");
+    else if (togo < 8 && (a.onGround || (a.hasAlt && a.altFt < 3000))) strcpy(buf, "arriving");
+    else if (!isnan(a.gs) && a.gs > 60) {
+      fmtDuration(togo / a.gs, dur, sizeof(dur));
+      snprintf(buf, sizeof(buf), "%d nm to go, ~%s", (int)roundf(togo), dur);
+    } else snprintf(buf, sizeof(buf), "%d nm to go", (int)roundf(togo));
+    putText(buf, SCR_W / 2, y0 + 32, 1, doubtful ? TFT_ORANGE : TFT_WHITE, bw + 20, MC_DATUM);
+    snprintf(buf, sizeof(buf), "%d%% of %d nm", (int)roundf(frac * 100), (int)roundf(total));
+    putText(buf, SCR_W / 2, y0 + 44, 1, C_DIM, bw + 20, MC_DATUM);
+  }
+}
+
+static void drawPageFlight(const Aircraft& a, const DetailInfo& d) {
+  drawRouteBlock(a, d);
+  tft.drawFastHLine(8, 107, SCR_W - 16, C_RING);
+  char buf[32], b2[16];
+  const int c1 = 8, c2 = 112, c3 = 216, r1 = 112, r2 = 146, r3 = 180;
+
   fmtAlt(a, b2, sizeof(b2), true);
   snprintf(buf, sizeof(buf), "%s%s", b2, a.hasAlt && !a.onGround ? " ft" : "");
-  field(c1, r1, "ALTITUDE", buf, ac);
-  if (a.vrateFpm > 300 || a.vrateFpm < -300) snprintf(buf, sizeof(buf), "%+d fpm", a.vrateFpm);
-  else strcpy(buf, "level");
-  field(c2, r1, "VERTICAL", buf);
+  field(c1, r1, "ALTITUDE", buf, altColor(a));
+  uint16_t vc = TFT_WHITE;
+  if (a.vrateFpm > 300) { snprintf(buf, sizeof(buf), "climb %d", a.vrateFpm); vc = TFT_GREENYELLOW; }
+  else if (a.vrateFpm < -300) { snprintf(buf, sizeof(buf), "desc %d", -a.vrateFpm); vc = TFT_ORANGE; }
+  else strcpy(buf, a.onGround ? "-" : "level");
+  field(c2, r1, "VERTICAL ft/min", buf, vc);
   if (isnan(a.gs)) strcpy(buf, "-");
-  else snprintf(buf, sizeof(buf), "%d kt", (int)roundf(a.gs));
+  else snprintf(buf, sizeof(buf), "%d kt  %d mph", (int)roundf(a.gs), (int)roundf(a.gs * 1.15078f));
   field(c3, r1, "GROUND SPEED", buf);
 
   if (isnan(a.track)) strcpy(buf, "-");
   else snprintf(buf, sizeof(buf), "%03d %s", (int)roundf(a.track) % 360, geo::compass(a.track));
-  field(c1, r2, "TRACK", buf);
+  field(c1, r2, "HEADING", buf);
   fmtDist(a.distNm, b2, sizeof(b2));
   snprintf(buf, sizeof(buf), "%s nm %s", b2, geo::compass(a.bearing));
-  field(c2, r2, "DISTANCE", buf);
+  field(c2, r2, "FROM YOU", buf);
   field(c3, r2, "SQUAWK", a.squawk[0] ? a.squawk : "-", a.emergency ? TFT_RED : TFT_WHITE);
 
   field(c1, r3, "REGISTRATION", a.reg[0] ? a.reg : "-");
-  field(c2, r3, "ICAO HEX", a.hex);
-  if (haveFrame && frame.found) {
-    snprintf(buf, sizeof(buf), "%s %s", frame.maker, frame.model);
-    tft.setTextDatum(TL_DATUM);
-    tft.setTextColor(C_DIM, C_BG);
-    tft.drawString("AIRCRAFT", c1, r3 + 28, 1);
-    tft.setTextColor(TFT_WHITE, C_BG);
-    tft.drawString(buf, c1 + 54, r3 + 28, 1);
+  const char* model = d.haveFrame && d.frame.found && d.frame.model[0] ? d.frame.model : a.type[0] ? a.type : "-";
+  field(c2, r3, "MODEL", model);
+  field(c3, r3, "ICAO HEX", a.hex);
+}
+
+static void drawLastHeard(const Aircraft& a, int x, int y) {
+  float s = a.seenPos + (millis() - a.fetchedMs) / 1000.0f;
+  char buf[24];
+  if (s < 60) snprintf(buf, sizeof(buf), "%ds ago", (int)s);
+  else snprintf(buf, sizeof(buf), "%dm %02ds ago", (int)s / 60, (int)s % 60);
+  field(x, y, "LAST HEARD", buf, s > 30 ? TFT_ORANGE : TFT_WHITE);
+}
+
+static const int DATA_C1 = 8, DATA_C2 = 112, DATA_C3 = 216, DATA_R4 = 170;
+
+static void drawPageData(const Aircraft& a) {
+  char buf[32];
+  const int c1 = DATA_C1, c2 = DATA_C2, c3 = DATA_C3, r1 = 56, r2 = 94, r3 = 132, r4 = DATA_R4;
+
+  if (a.ias >= 0) snprintf(buf, sizeof(buf), "%d kt", a.ias); else strcpy(buf, "-");
+  field(c1, r1, "AIRSPEED (IAS)", buf);
+  if (a.tas >= 0) snprintf(buf, sizeof(buf), "%d kt", a.tas); else strcpy(buf, "-");
+  field(c2, r1, "TRUE AIRSPEED", buf);
+  if (a.mach1000) snprintf(buf, sizeof(buf), "%.3f", a.mach1000 / 1000.0f); else strcpy(buf, "-");
+  field(c3, r1, "MACH", buf);
+
+  if (a.altGeomFt != INT32_MIN) snprintf(buf, sizeof(buf), "%ld ft", (long)a.altGeomFt); else strcpy(buf, "-");
+  field(c1, r2, "GPS ALTITUDE", buf);
+  if (a.selAltFt != INT32_MIN) snprintf(buf, sizeof(buf), "%ld ft", (long)a.selAltFt); else strcpy(buf, "-");
+  field(c2, r2, "AUTOPILOT ALT", buf, C_ACCENT);
+  if (a.selHdg >= 0) snprintf(buf, sizeof(buf), "%03d", a.selHdg); else strcpy(buf, "-");
+  field(c3, r2, "AUTOPILOT HDG", buf, C_ACCENT);
+
+  if (a.windDir >= 0) snprintf(buf, sizeof(buf), "%03d at %d kt", a.windDir, a.windKt); else strcpy(buf, "-");
+  field(c1, r3, "WIND", buf);
+  if (a.oatC != INT8_MIN) snprintf(buf, sizeof(buf), "%d C / %d F", a.oatC, (int)roundf(a.oatC * 1.8f + 32));
+  else strcpy(buf, "-");
+  field(c2, r3, "OUTSIDE AIR", buf);
+  buf[0] = 0;
+  static const struct { uint8_t bit; const char* name; } modes[] = {
+      {NAV_AUTOPILOT, "AP"}, {NAV_ALTHOLD, "ALT"}, {NAV_VNAV, "VNAV"},
+      {NAV_LNAV, "LNAV"}, {NAV_APPROACH, "APPR"}, {NAV_TCAS, "TCAS"}};
+  for (auto& m : modes)
+    if (a.navModes & m.bit) { if (buf[0]) strlcat(buf, " ", sizeof(buf)); strlcat(buf, m.name, sizeof(buf)); }
+  field(c3, r3, "AUTOPILOT MODES", buf[0] ? buf : "-", C_ACCENT);
+
+  field(c1, r4, "DATA SOURCE", sourceName(a.source));
+  if (a.rssi) snprintf(buf, sizeof(buf), "%d dBFS", a.rssi); else strcpy(buf, "-");
+  field(c2, r4, "SIGNAL", buf);
+  drawLastHeard(a, c3, r4);
+
+  putText("Values only appear if the aircraft broadcasts them.", 8, 202, 1, C_DIM, SCR_W - 16);
+}
+
+static void drawPageAircraft(const Aircraft& a, const DetailInfo& d) {
+  const AirframeInfo* f = d.haveFrame && d.frame.found ? &d.frame : nullptr;
+  const int rx = PH_X + PH_W + 10, rw = SCR_W - rx - 8;
+  char buf[64];
+
+  // Photo
+  if (!photoDrawn || detailClear) {
+    tft.drawRect(PH_X - 1, PH_Y - 1, PH_W + 2, PH_H + 2, C_RING);
+    PhotoState ps = d.photo;
+    if (ps == PHOTO_READY) {
+      netPhoto(a.hex, f ? f->photoUrl : "", drawPhoto);
+      photoDrawn = true;
+    } else {
+      tft.fillRect(PH_X, PH_Y, PH_W, PH_H, C_BG);
+      const char* msg = !d.haveFrame ? "Looking up..." : ps == PHOTO_LOADING ? "Loading photo..."
+                      : ps == PHOTO_FAILED ? "Photo unavailable" : "No photo";
+      tft.setTextDatum(MC_DATUM);
+      tft.setTextColor(C_DIM, C_BG);
+      tft.drawString(msg, PH_X + PH_W / 2, PH_Y + PH_H / 2, 2);
+    }
   }
-  if (a.category[0]) field(c3, r3, "CATEGORY", a.category);
 
-  button(0, BAR_Y, LB_W, BAR_H, "BACK");
-  button(LB_W, BAR_Y, LB_W, BAR_H, "< PREV");
-  button(LB_W * 2, BAR_Y, SCR_W - LB_W * 2, BAR_H, "NEXT >");
+  // Right column
+  putText("REGISTRATION", rx, PH_Y, 1, C_DIM, rw);
+  putText(a.reg[0] ? a.reg : "-", rx, PH_Y + 10, 4, TFT_WHITE, rw);
+  putText("MANUFACTURER", rx, PH_Y + 38, 1, C_DIM, rw);
+  putText(f && f->maker[0] ? f->maker : "-", rx, PH_Y + 48, 2, TFT_WHITE, rw);
+  putText("MODEL", rx, PH_Y + 70, 1, C_DIM, rw);
+  snprintf(buf, sizeof(buf), "%s", f && f->model[0] ? f->model : a.type[0] ? a.type : "-");
+  putText(buf, rx, PH_Y + 80, 2, C_ACCENT, rw);
+  if (d.photo == PHOTO_READY) putText("Photo: airport-data.com", rx, PH_Y + 100, 1, C_DIM, rw);
+  else putText("", rx, PH_Y + 100, 1, C_DIM, rw);
 
-  detailSig = list.version * 4 + (haveRoute ? 1 : 0) + (haveFrame ? 2 : 0);
+  // Rows under the photo
+  const char* owner = f && f->owner[0] ? f->owner : "-";
+  field(8, 162, "OWNER / OPERATOR", owner, TFT_WHITE, 200);
+  field(216, 162, "COUNTRY", f && f->country[0] ? f->country : "-", TFT_WHITE, 96);
+
+  strlcpy(buf, categoryName(a.category), sizeof(buf));
+  if (a.dbFlags & DBF_MILITARY) strlcat(buf, ", military", sizeof(buf));
+  if (a.dbFlags & DBF_PIA) strlcat(buf, ", privacy ICAO", sizeof(buf));
+  if (a.dbFlags & DBF_LADD) strlcat(buf, ", LADD", sizeof(buf));
+  field(8, 188, "CATEGORY", buf, (a.dbFlags & DBF_MILITARY) ? TFT_ORANGE : TFT_WHITE, 200);
+  field(216, 188, "ICAO HEX", a.hex, TFT_WHITE, 96);
+
+  if (!d.haveFrame) return;
+  if (!f) {
+    tft.setTextDatum(TL_DATUM);
+    putText(d.frame.error ? "Aircraft lookup failed - retrying" : "Not in the aircraft database",
+            rx, PH_Y + 112, 1, C_DIM, rw);
+  }
+}
+
+static void drawDetailBar() {
+  char page[16];
+  snprintf(page, sizeof(page), "PAGE %d/%d", detailPage + 1, (int)P_COUNT);
+  button(0, BAR_Y, DB_W, BAR_H, "BACK");
+  button(DB_W, BAR_Y, DB_W, BAR_H, page, C_ACCENT);
+  button(DB_W * 2, BAR_Y, DB_W, BAR_H, "< PREV");
+  button(DB_W * 3, BAR_Y, SCR_W - DB_W * 3, BAR_H, "NEXT >");
+}
+
+static void drawDetail() {
+  DetailInfo d;
+  gatherDetail(d);
+  uint32_t sig = detailSignature(d);
+  if (!detailClear && sig == detailSig) {
+    // Nothing new: just tick the "last heard" clock once a second.
+    if (detailPage == P_DATA && millis() - lastHeardDrawn >= 1000) {
+      lastHeardDrawn = millis();
+      drawLastHeard(selCopy, DATA_C3, DATA_R4);
+    }
+    return;
+  }
+  if (detailClear) {
+    tft.fillScreen(C_BG);
+    drawDetailBar();
+    photoDrawn = false;
+  }
+  const Aircraft& a = selCopy;
+  drawDetailHeader(a, d);
+  switch (detailPage) {
+    case P_FLIGHT: drawPageFlight(a, d); break;
+    case P_DATA: drawPageData(a); break;
+    case P_AIRCRAFT:
+      if (d.photo != PHOTO_READY) photoDrawn = false;  // placeholder may need updating
+      drawPageAircraft(a, d);
+      break;
+  }
+  detailClear = false;
+  detailSig = sig;
+  lastHeardDrawn = millis();
 }
 
 static void detailTap(int x, int y) {
-  if (y < BAR_Y) return;
-  if (x < LB_W) {
+  if (y < BAR_Y) {  // tap the page itself: next page
+    if (y >= HDR_H) { detailPage = (detailPage + 1) % P_COUNT; detailClear = true; }
+    return;
+  }
+  if (x < DB_W) {
     view = detailBack;
     viewDirty = true;
     return;
   }
+  if (x < DB_W * 2) {
+    detailPage = (detailPage + 1) % P_COUNT;
+    detailClear = true;
+    return;
+  }
   if (!list.count) return;
   int i = findSelected();
-  if (x < LB_W * 2) i = (i <= 0) ? list.count - 1 : i - 1;
+  if (x < DB_W * 3) i = (i <= 0) ? list.count - 1 : i - 1;
   else i = (i < 0 || i + 1 >= list.count) ? 0 : i + 1;
   View back = detailBack;
   select(list.ac[i]);
@@ -790,7 +1106,10 @@ static void handleTouch() {
       case V_LIST: listTap(x, y); break;
       case V_DETAIL: detailTap(x, y); break;
     }
-    if (view == V_DETAIL && before != V_DETAIL) detailBack = before;
+    if (view == V_DETAIL && before != V_DETAIL) {
+      detailBack = before;
+      detailPage = P_FLIGHT;  // always open on the first page
+    }
   } else if (now && down) {
     if (!longShown && millis() - downAt > 5000) {
       longShown = true;
@@ -823,6 +1142,10 @@ void uiBegin() {
   ledcSetup(0, 5000, 8);
   ledcAttachPin(PIN_BACKLIGHT, 0);
   setBacklight(settings.brightness);
+
+  TJpgDec.setJpgScale(1);
+  TJpgDec.setSwapBytes(true);
+  TJpgDec.setCallback(jpegBlock);
 
   touchSpi.begin(XPT2046_CLK, XPT2046_MISO, XPT2046_MOSI, XPT2046_CS);
   ts.begin(touchSpi);
@@ -931,19 +1254,12 @@ void uiLoop() {
       }
       break;
 
-    case V_DETAIL: {
+    case V_DETAIL:
       if (viewDirty) {
         viewDirty = false;
-        drawDetail();
-        break;
+        detailClear = true;
       }
-      // Redraw when new data or a lookup result arrives.
-      RouteInfo r;
-      AirframeInfo f;
-      bool hr = selCopy.callsign[0] && netGetRoute(selCopy.callsign, r);
-      bool hf = netGetAirframe(selCopy.hex, f);
-      uint32_t sig = list.version * 4 + (hr ? 1 : 0) + (hf ? 2 : 0);
-      if (sig != detailSig && now - lastPanel > 300) {
+      if (detailClear || now - lastPanel >= 200) {  // poll lookups ~5x/s
         lastPanel = now;
         drawDetail();
       }
@@ -954,6 +1270,5 @@ void uiLoop() {
         statusText(b, sizeof(b), c);  // keeps the LED current
       }
       break;
-    }
   }
 }

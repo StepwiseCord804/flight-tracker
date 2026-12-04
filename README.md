@@ -30,8 +30,14 @@ Layout of the main screen:
   instead of jumping every refresh.
 - **List view** – nearest flights sorted by distance: callsign, type, altitude,
   climb/descend arrow, ground speed, distance and direction.
-- **Detail view** – tap any plane: route (e.g. `LHR → DOH`), airline, registration,
-  aircraft model and owner, altitude, vertical rate, speed, track, squawk.
+- **Detail view** – tap any plane for three pages (tap the page to flip):
+  - **Flight**: flight number, airline, route with airport names, a progress bar,
+    distance to go and time remaining, altitude, climb/descent, speed, heading,
+    squawk, registration and model.
+  - **Data**: airspeed, true airspeed, Mach, GPS altitude, autopilot altitude,
+    heading and modes, wind, outside temperature, data source, signal, last heard.
+  - **Aircraft**: a photo, manufacturer, model, owner, country, category and
+    military flag.
 - **Emergencies** – squawk 7500/7600/7700 aircraft blink red.
 - **Phone-based setup** – WiFi, radius and data source are set from a captive
   portal; your location is detected automatically (or enter exact coordinates).
@@ -151,10 +157,14 @@ Open it from any phone or computer on the same network:
   few seconds after the board connects, and any time you **tap `FLIGHTS`** at the
   top of the radar's side panel.
 
+The page asks you to log in. The username is **`admin`** and the password starts
+out as the same 8 digits as the setup WiFi. Tapping `FLIGHTS` shows both, so if
+you forget the password just look at the tracker. You can change it on the page.
+(The login travels unencrypted over your home WiFi, as is normal for home devices.)
+
 From there you can change your location, radius, refresh interval, brightness and
 data source (saving restarts the tracker), see whether data is coming in, restart
-it, or forget the WiFi network to run setup again. The page has no password, so
-anyone on your home network can open it.
+it, change the password, or forget the WiFi network to run setup again.
 
 You can still reach the setup network directly: **touch and hold the screen while
 it boots**, or **press and hold anywhere for 5 seconds** while it's running.
@@ -174,8 +184,9 @@ often, raise the refresh interval. A local receiver has no limits — try a 2–
 refresh.
 
 Routes, airline names and aircraft models come from
-[adsbdb.com](https://www.adsbdb.com) and are only looked up for the aircraft you
-open in the detail view.
+[adsbdb.com](https://www.adsbdb.com), and photos from
+[airport-data.com](https://www.airport-data.com). They are only looked up for the
+aircraft you open in the detail view.
 
 ## Using it
 
@@ -185,9 +196,10 @@ open in the detail view.
 | Radar | `+` / `-` | zoom in / out (remembered) |
 | Radar | `LIST` | list view |
 | Radar | `BRIGHT` | cycle backlight brightness |
-| Radar | `FLIGHTS` (top of side panel) | show the settings page address |
+| Radar | `FLIGHTS` (top of side panel) | show the settings page address and login |
 | List | a row | open its details |
 | List | `UP` / `DOWN` | page through the list |
+| Detail | the page, or `PAGE` | flip between Flight / Data / Aircraft |
 | Detail | `< PREV` / `NEXT >` | step through aircraft by distance |
 | Anywhere | hold 5 s | reboot into setup |
 
