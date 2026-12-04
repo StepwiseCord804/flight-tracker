@@ -13,5 +13,12 @@
 const char* parseAircraftStream(Stream& s, AircraftList& out, float homeLat, float homeLon,
                                 float radiusNm, uint16_t& seen);
 
+struct RouteInfo;
+struct AirframeInfo;
+// adsbdb.com responses. Return 1 if found, 0 if the response says unknown,
+// -1 if it couldn't be parsed. Only the parsed fields of out are touched.
+int parseRouteJson(Stream& s, RouteInfo& out);
+int parseAirframeJson(Stream& s, AirframeInfo& out);
+
 // Copies src into dst, stripping leading/trailing spaces.
 void copyTrim(char* dst, size_t len, const char* src);

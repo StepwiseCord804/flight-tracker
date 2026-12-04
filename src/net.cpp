@@ -138,14 +138,6 @@ static void doFetch() {
 // ---------------------------------------------------------------------------
 static const uint32_t LOOKUP_RETRY_MS = 30000;
 
-static void readAirport(JsonObject o, Airport& ap) {
-  copyTrim(ap.code, sizeof(ap.code), o["iata_code"] | (o["icao_code"] | "?"));
-  copyTrim(ap.city, sizeof(ap.city), o["municipality"] | "");
-  copyTrim(ap.name, sizeof(ap.name), o["name"] | "");
-  ap.lat = o["latitude"].is<float>() ? o["latitude"].as<float>() : NAN;
-  ap.lon = o["longitude"].is<float>() ? o["longitude"].as<float>() : NAN;
-}
-
 static void lookupRoute(const char* cs) {
   RouteInfo r;
   memset(&r, 0, sizeof(r));
@@ -156,32 +148,15 @@ static void lookupRoute(const char* cs) {
   Request req;
   int code = req.get(url);
   if (code == 200) {
-    JsonDocument filter;
-    JsonObject fr = filter["response"]["flightroute"].to<JsonObject>();
-    fr["callsign_iata"] = true;
-    fr["airline"]["name"] = true;
-    fr["airline"]["callsign"] = true;
-    for (const char* k : {"origin", "destination"})
-      for (const char* f : {"iata_code", "icao_code", "municipality", "name", "latitude", "longitude"})
-        fr[k][f] = true;
-    JsonDocument doc;
-    if (!deserializeJson(doc, req.stream(), DeserializationOption::Filter(filter))) {
-      JsonObject f = doc["response"]["flightroute"];
-      if (!f.isNull()) {
-        r.found = true;
-        copyTrim(r.flight, sizeof(r.flight), f["callsign_iata"] | "");
-        copyTrim(r.airline, sizeof(r.airline), f["airline"]["name"] | "");
-        copyTrim(r.radio, sizeof(r.radio), f["airline"]["callsign"] | "");
-        readAirport(f["origin"], r.from);
-        readAirport(f["destination"], r.to);
-      }
-    } else {
-      r.error = true;
-    }
+    int res = parseRouteJson(req.stream(), r);
+    r.found = res > 0;
+    r.error = res < 0;
   } else if (code != 404) {  // 404 = callsign not in the database
     r.error = true;
   }
-  Serial.printf("[route] %s -> %d%s\n", cs, code, r.found ? "" : r.error ? " (error)" : " (unknown)");
+  r.code = code;
+  Serial.printf("[route] %s -> %d%s (heap %u, max block %u)\n", cs, code,
+                r.found ? "" : r.error ? " error" : " unknown", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   r.done = true;
   r.at = millis();
   Lock l;
@@ -200,30 +175,15 @@ static void lookupAirframe(const char* hex) {
   Request req;
   int code = req.get(url);
   if (code == 200) {
-    JsonDocument filter;
-    JsonObject f = filter["response"]["aircraft"].to<JsonObject>();
-    for (const char* k : {"manufacturer", "type", "icao_type", "registered_owner",
-                          "registered_owner_country_name", "url_photo_thumbnail"})
-      f[k] = true;
-    JsonDocument doc;
-    if (!deserializeJson(doc, req.stream(), DeserializationOption::Filter(filter))) {
-      JsonObject o = doc["response"]["aircraft"];
-      if (!o.isNull()) {
-        a.found = true;
-        copyTrim(a.maker, sizeof(a.maker), o["manufacturer"] | "");
-        copyTrim(a.model, sizeof(a.model), o["type"] | "");
-        copyTrim(a.icaoType, sizeof(a.icaoType), o["icao_type"] | "");
-        copyTrim(a.owner, sizeof(a.owner), o["registered_owner"] | "");
-        copyTrim(a.country, sizeof(a.country), o["registered_owner_country_name"] | "");
-        copyTrim(a.photoUrl, sizeof(a.photoUrl), o["url_photo_thumbnail"] | "");
-      }
-    } else {
-      a.error = true;
-    }
+    int res = parseAirframeJson(req.stream(), a);
+    a.found = res > 0;
+    a.error = res < 0;
   } else if (code != 404) {
     a.error = true;
   }
-  Serial.printf("[aircraft] %s -> %d%s\n", hex, code, a.found ? "" : a.error ? " (error)" : " (unknown)");
+  a.code = code;
+  Serial.printf("[aircraft] %s -> %d%s (heap %u, max block %u)\n", hex, code,
+                a.found ? "" : a.error ? " error" : " unknown", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   a.done = true;
   a.at = millis();
   Lock l;
@@ -239,8 +199,9 @@ static struct {
   uint8_t* data;
   size_t len;
   PhotoState state;
+  int code;
   uint32_t at;
-} photo = {"", nullptr, 0, PHOTO_NONE, 0};
+} photo = {"", nullptr, 0, PHOTO_NONE, 0, 0};
 static char pendingPhotoHex[7] = "";
 static char pendingPhotoUrl[112] = "";
 
@@ -275,20 +236,24 @@ static void downloadPhoto(const char* hex, const char* url) {
       }
     }
   }
-  Serial.printf("[photo] %s -> %d, %u bytes%s\n", hex, code, (unsigned)len, buf ? "" : " (failed)");
+  Serial.printf("[photo] %s -> %d, %u bytes%s (heap %u, max block %u)\n", hex, code,
+                (unsigned)len, buf ? "" : " failed", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
   Lock l;
   free(photo.data);
   strlcpy(photo.hex, hex, sizeof(photo.hex));
   photo.data = buf;
   photo.len = buf ? len : 0;
   photo.state = buf ? PHOTO_READY : PHOTO_FAILED;
+  photo.code = code == 200 && !buf ? 0 : code;  // 0 = downloaded but not a usable JPEG
   photo.at = millis();
   if (!strcmp(pendingPhotoHex, hex)) pendingPhotoHex[0] = 0;
 }
 
-PhotoState netPhoto(const char* hex, const char* url, void (*draw)(const uint8_t*, size_t)) {
+PhotoState netPhoto(const char* hex, const char* url, void (*draw)(const uint8_t*, size_t),
+                    int* errCode) {
   if (!url || !url[0]) return PHOTO_NONE;
   Lock l;
+  if (errCode) *errCode = !strcmp(photo.hex, hex) ? photo.code : 0;
   if (!strcmp(photo.hex, hex)) {
     if (photo.state == PHOTO_READY) {
       if (draw) draw(photo.data, photo.len);

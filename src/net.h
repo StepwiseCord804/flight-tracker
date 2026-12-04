@@ -27,6 +27,7 @@ struct RouteInfo {
   bool done;                   // lookup finished
   bool found;                  // adsbdb knows this callsign
   bool error;                  // network/server problem (retried later)
+  int16_t code;                // HTTP status, or negative HTTPClient error
   uint32_t at;                 // millis() of the lookup
   char flight[9];              // IATA flight number, e.g. BA123
   char airline[36];
@@ -39,6 +40,7 @@ struct AirframeInfo {
   bool done;
   bool found;
   bool error;
+  int16_t code;
   uint32_t at;
   char maker[32];
   char model[32];
@@ -69,4 +71,5 @@ bool netGetRoute(const char* callsign, RouteInfo& out);
 bool netGetAirframe(const char* hex, AirframeInfo& out);
 // Aircraft photo (JPEG thumbnail). Queues the download if needed; once it's
 // ready, calls draw(jpeg, len) while the data is guaranteed to stay valid.
-PhotoState netPhoto(const char* hex, const char* url, void (*draw)(const uint8_t*, size_t));
+PhotoState netPhoto(const char* hex, const char* url, void (*draw)(const uint8_t*, size_t),
+                    int* errCode = nullptr);

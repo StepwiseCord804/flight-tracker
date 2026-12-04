@@ -100,14 +100,24 @@ static void currentPos(const Aircraft& a, float& lat, float& lon) {
 static float rangeNm() { return ZOOM_LEVELS_NM[zoomIdx]; }
 
 // Returns false if outside the radar circle.
-static bool toScreen(float lat, float lon, int& x, int& y) {
-  float dy = (lat - settings.lat) * 60.0f;
-  float dx = (lon - settings.lon) * 60.0f * cosf(settings.lat * geo::DEG2RAD);
+// East/north offset of a position from home, in nautical miles.
+static void offsetNm(float lat, float lon, float& dx, float& dy) {
+  dy = (lat - settings.lat) * 60.0f;
+  dx = (lon - settings.lon) * 60.0f * cosf(settings.lat * geo::DEG2RAD);
+}
+
+static bool toScreenNm(float dx, float dy, int& x, int& y) {
   float k = RR / rangeNm();
   x = RCX + (int)roundf(dx * k);
   y = RCY - (int)roundf(dy * k);
   float r2 = (dx * dx + dy * dy) * k * k;
   return r2 <= (float)(RR + 2) * (RR + 2);
+}
+
+static bool toScreen(float lat, float lon, int& x, int& y) {
+  float dx, dy;
+  offsetNm(lat, lon, dx, dy);
+  return toScreenNm(dx, dy, x, y);
 }
 
 static int findSelected() {
@@ -168,11 +178,11 @@ static void statusText(char* buf, size_t len, uint16_t& col) {
 // ---------------------------------------------------------------------------
 // Radar view
 // ---------------------------------------------------------------------------
-// The radar is drawn in full 16-bit colour as 4 horizontal strips of 240x60,
+// The radar is drawn in full 16-bit colour as 6 horizontal strips of 240x40,
 // using two strip buffers: while one strip is sent to the screen by DMA the
-// next one is being drawn. Same memory as a single 8-bit 240x240 buffer, but
-// smooth colour gradients and faster updates (less tearing).
-static const int STRIP_H = 60, STRIPS = RADAR / STRIP_H;
+// next one is being drawn. Uses a third of the memory of a full 240x240
+// frame, with smooth colour gradients and fast updates (less tearing).
+static const int STRIP_H = 40, STRIPS = RADAR / STRIP_H;  // 2 x 19 KB
 static TFT_eSprite stripA(&tft), stripB(&tft);
 static TFT_eSprite* strips[2] = {&stripA, &stripB};
 static bool stripsOk = false, dmaOk = false;
@@ -187,41 +197,64 @@ struct Blip {
 };
 static Blip blips[MAX_AIRCRAFT];
 
-// Short position history per aircraft, indexed like list.ac
+// Short position history per aircraft. Slots are stable (matched by hex on
+// each fetch); trailOf[i] gives the slot for list.ac[i]. Points are stored as
+// east/north offsets from home in 1/100 nm to keep memory small.
 static const int TRAIL_N = 8;
 struct Trail {
   char hex[7];
   uint8_t n;
-  float lat[TRAIL_N], lon[TRAIL_N];
+  uint32_t seenVer;
+  int16_t x[TRAIL_N], y[TRAIL_N];
 };
-static Trail trails[MAX_AIRCRAFT], trailsTmp[MAX_AIRCRAFT];
-static uint16_t trailCount = 0;
+static Trail trails[MAX_AIRCRAFT];
+static int8_t trailOf[MAX_AIRCRAFT];
 static int16_t trailX[MAX_AIRCRAFT][TRAIL_N], trailY[MAX_AIRCRAFT][TRAIL_N];
 static bool trailOn[MAX_AIRCRAFT][TRAIL_N];
 
-// Called on every fresh fetch: carry each aircraft's history over (matched by
-// hex, since the list is re-sorted) and append its newly reported position.
-static void updateTrails() {
-  for (int i = 0; i < list.count; i++) {
-    const Aircraft& a = list.ac[i];
-    Trail& t = trailsTmp[i];
-    int j = 0;
-    while (j < trailCount && strcmp(trails[j].hex, a.hex) != 0) j++;
-    if (j < trailCount) t = trails[j];
-    else { strlcpy(t.hex, a.hex, sizeof(t.hex)); t.n = 0; }
-    if (t.n && fabsf(t.lat[t.n - 1] - a.lat) < 1e-5f && fabsf(t.lon[t.n - 1] - a.lon) < 1e-5f)
-      continue;  // no new position
-    if (t.n == TRAIL_N) {
-      memmove(t.lat, t.lat + 1, sizeof(float) * (TRAIL_N - 1));
-      memmove(t.lon, t.lon + 1, sizeof(float) * (TRAIL_N - 1));
-      t.n--;
-    }
-    t.lat[t.n] = a.lat;
-    t.lon[t.n] = a.lon;
-    t.n++;
+static void trailAppend(Trail& t, const Aircraft& a) {
+  float dx, dy;
+  offsetNm(a.lat, a.lon, dx, dy);
+  int16_t x = (int16_t)constrain((int)roundf(dx * 100), -32000, 32000);
+  int16_t y = (int16_t)constrain((int)roundf(dy * 100), -32000, 32000);
+  if (t.n && t.x[t.n - 1] == x && t.y[t.n - 1] == y) return;  // hasn't moved
+  if (t.n == TRAIL_N) {
+    memmove(t.x, t.x + 1, sizeof(int16_t) * (TRAIL_N - 1));
+    memmove(t.y, t.y + 1, sizeof(int16_t) * (TRAIL_N - 1));
+    t.n--;
   }
-  memcpy(trails, trailsTmp, sizeof(Trail) * list.count);
-  trailCount = list.count;
+  t.x[t.n] = x;
+  t.y[t.n] = y;
+  t.n++;
+}
+
+// Called on every fresh fetch.
+static void updateTrails() {
+  const uint32_t v = list.version;
+  for (int i = 0; i < list.count; i++) {
+    trailOf[i] = -1;
+    for (int j = 0; j < MAX_AIRCRAFT; j++)
+      if (trails[j].n && !strcmp(trails[j].hex, list.ac[i].hex)) {
+        trailOf[i] = j;
+        trails[j].seenVer = v;
+        break;
+      }
+  }
+  for (auto& t : trails)
+    if (t.seenVer != v) t.n = 0;  // aircraft gone: free the slot
+  int next = 0;
+  for (int i = 0; i < list.count; i++) {
+    if (trailOf[i] < 0) {
+      while (next < MAX_AIRCRAFT && trails[next].n) next++;
+      if (next >= MAX_AIRCRAFT) continue;
+      Trail& t = trails[next];
+      strlcpy(t.hex, list.ac[i].hex, sizeof(t.hex));
+      t.n = 0;
+      t.seenVer = v;
+      trailOf[i] = next;
+    }
+    trailAppend(trails[trailOf[i]], list.ac[i]);  // n >= 1 now, so the slot is taken
+  }
 }
 
 static uint16_t scale565(uint16_t c, float f) {
@@ -301,9 +334,9 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
   s.drawString("W", 5, cy, 1);
 
   // Trails (oldest point dimmest), ending at the plane's current position
-  for (int i = 0; PLANE_TRAILS && i < list.count && i < trailCount; i++) {
+  for (int i = 0; PLANE_TRAILS && i < list.count; i++) {
     const Blip& b = blips[i];
-    int n = trails[i].n;
+    int n = trailOf[i] >= 0 ? trails[trailOf[i]].n : 0;
     if (!b.on || n == 0) continue;
     uint16_t col = altColor(list.ac[i]);
     for (int k = 0; k < n; k++) {
@@ -382,9 +415,10 @@ static void drawRadarStrips() {
     if (b.on) visible++;
     float brg = atan2f(x - RCX, RCY - y) * geo::RAD2DEG;
     b.sinceSweep = fmodf(f.sweepDeg - brg + 720.0f, 360.0f);
-    if (i < trailCount) {
-      for (int k = 0; k < trails[i].n; k++) {
-        trailOn[i][k] = toScreen(trails[i].lat[k], trails[i].lon[k], x, y);
+    if (trailOf[i] >= 0) {
+      const Trail& t = trails[trailOf[i]];
+      for (int k = 0; k < t.n; k++) {
+        trailOn[i][k] = toScreenNm(t.x[k] / 100.0f, t.y[k] / 100.0f, x, y);
         trailX[i][k] = x;
         trailY[i][k] = y;
       }
@@ -816,8 +850,10 @@ static void drawRouteBlock(const Aircraft& a, const DetailInfo& d) {
     return;
   }
   if (!d.route.found) {
-    tft.drawString(d.route.error ? "Route lookup failed - retrying" : "Route not in database",
-                   SCR_W / 2, y0 + 26, 2);
+    char msg[48];
+    if (d.route.error) snprintf(msg, sizeof(msg), "Route lookup failed (%d) - retrying", d.route.code);
+    else snprintf(msg, sizeof(msg), "No route known for %s", a.callsign);
+    tft.drawString(msg, SCR_W / 2, y0 + 26, 2);
     return;
   }
   const RouteInfo& r = d.route;
@@ -893,9 +929,15 @@ static void drawPageFlight(const Aircraft& a, const DetailInfo& d) {
   field(c3, r2, "SQUAWK", a.squawk[0] ? a.squawk : "-", a.emergency ? TFT_RED : TFT_WHITE);
 
   field(c1, r3, "REGISTRATION", a.reg[0] ? a.reg : "-");
-  const char* model = d.haveFrame && d.frame.found && d.frame.model[0] ? d.frame.model : a.type[0] ? a.type : "-";
-  field(c2, r3, "MODEL", model);
-  field(c3, r3, "ICAO HEX", a.hex);
+  // Full aircraft name from adsbdb (e.g. "Airbus A320-214"); the type code
+  // (e.g. A20N) until that arrives or if it isn't known.
+  char name[64];
+  if (d.haveFrame && d.frame.found && (d.frame.maker[0] || d.frame.model[0]))
+    snprintf(name, sizeof(name), "%s %s", d.frame.maker, d.frame.model);
+  else
+    snprintf(name, sizeof(name), "%s%s", a.type[0] ? a.type : "-",
+             !d.haveFrame && a.type[0] ? "  (looking up...)" : "");
+  field(c2, r3, "AIRCRAFT", name, C_ACCENT, SCR_W - 8 - c2);
 }
 
 static void drawLastHeard(const Aircraft& a, int x, int y) {
@@ -961,8 +1003,14 @@ static void drawPageAircraft(const Aircraft& a, const DetailInfo& d) {
       photoDrawn = true;
     } else {
       tft.fillRect(PH_X, PH_Y, PH_W, PH_H, C_BG);
-      const char* msg = !d.haveFrame ? "Looking up..." : ps == PHOTO_LOADING ? "Loading photo..."
-                      : ps == PHOTO_FAILED ? "Photo unavailable" : "No photo";
+      char msg[32];
+      int code = 0;
+      if (ps == PHOTO_FAILED) netPhoto(a.hex, f ? f->photoUrl : "", nullptr, &code);
+      if (!d.haveFrame) strcpy(msg, "Looking up...");
+      else if (d.frame.error) snprintf(msg, sizeof(msg), "Lookup failed (%d)", d.frame.code);
+      else if (ps == PHOTO_LOADING) strcpy(msg, "Loading photo...");
+      else if (ps == PHOTO_FAILED) snprintf(msg, sizeof(msg), "Photo failed (%d)", code);
+      else strcpy(msg, "No photo on file");
       tft.setTextDatum(MC_DATUM);
       tft.setTextColor(C_DIM, C_BG);
       tft.drawString(msg, PH_X + PH_W / 2, PH_Y + PH_H / 2, 2);
@@ -995,8 +1043,10 @@ static void drawPageAircraft(const Aircraft& a, const DetailInfo& d) {
   if (!d.haveFrame) return;
   if (!f) {
     tft.setTextDatum(TL_DATUM);
-    putText(d.frame.error ? "Aircraft lookup failed - retrying" : "Not in the aircraft database",
-            rx, PH_Y + 112, 1, C_DIM, rw);
+    char msg[40];
+    if (d.frame.error) snprintf(msg, sizeof(msg), "Lookup failed (%d), retrying", d.frame.code);
+    else strcpy(msg, "Not in the aircraft database");
+    putText(msg, rx, PH_Y + 112, 1, C_DIM, rw);
   }
 }
 

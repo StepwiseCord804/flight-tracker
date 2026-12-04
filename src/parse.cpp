@@ -1,5 +1,6 @@
 #include "parse.h"
 #include <ArduinoJson.h>
+#include "net.h"
 
 static const uint32_t READ_TIMEOUT_MS = 8000;
 
@@ -186,4 +187,52 @@ const char* parseAircraftStream(Stream& s, AircraftList& out, float homeLat, flo
     out.ac[j + 1] = t;
   }
   return nullptr;
+}
+
+static void readAirport(JsonObject o, Airport& ap) {
+  copyTrim(ap.code, sizeof(ap.code), o["iata_code"] | (o["icao_code"] | "?"));
+  copyTrim(ap.city, sizeof(ap.city), o["municipality"] | "");
+  copyTrim(ap.name, sizeof(ap.name), o["name"] | "");
+  ap.lat = o["latitude"].is<float>() ? o["latitude"].as<float>() : NAN;
+  ap.lon = o["longitude"].is<float>() ? o["longitude"].as<float>() : NAN;
+}
+
+int parseRouteJson(Stream& s, RouteInfo& r) {
+  JsonDocument filter;
+  JsonObject fr = filter["response"]["flightroute"].to<JsonObject>();
+  fr["callsign_iata"] = true;
+  fr["airline"]["name"] = true;
+  fr["airline"]["callsign"] = true;
+  for (const char* k : {"origin", "destination"})
+    for (const char* f : {"iata_code", "icao_code", "municipality", "name", "latitude", "longitude"})
+      fr[k][f] = true;
+  JsonDocument doc;
+  if (deserializeJson(doc, s, DeserializationOption::Filter(filter))) return -1;
+  JsonObject f = doc["response"]["flightroute"];
+  if (f.isNull()) return 0;
+  copyTrim(r.flight, sizeof(r.flight), f["callsign_iata"] | "");
+  copyTrim(r.airline, sizeof(r.airline), f["airline"]["name"] | "");
+  copyTrim(r.radio, sizeof(r.radio), f["airline"]["callsign"] | "");
+  readAirport(f["origin"], r.from);
+  readAirport(f["destination"], r.to);
+  return 1;
+}
+
+int parseAirframeJson(Stream& s, AirframeInfo& a) {
+  JsonDocument filter;
+  JsonObject f = filter["response"]["aircraft"].to<JsonObject>();
+  for (const char* k : {"manufacturer", "type", "icao_type", "registered_owner",
+                        "registered_owner_country_name", "url_photo_thumbnail"})
+    f[k] = true;
+  JsonDocument doc;
+  if (deserializeJson(doc, s, DeserializationOption::Filter(filter))) return -1;
+  JsonObject o = doc["response"]["aircraft"];
+  if (o.isNull()) return 0;
+  copyTrim(a.maker, sizeof(a.maker), o["manufacturer"] | "");
+  copyTrim(a.model, sizeof(a.model), o["type"] | "");
+  copyTrim(a.icaoType, sizeof(a.icaoType), o["icao_type"] | "");
+  copyTrim(a.owner, sizeof(a.owner), o["registered_owner"] | "");
+  copyTrim(a.country, sizeof(a.country), o["registered_owner_country_name"] | "");
+  copyTrim(a.photoUrl, sizeof(a.photoUrl), o["url_photo_thumbnail"] | "");
+  return 1;
 }

@@ -6,6 +6,7 @@
 #include <assert.h>
 #include "parse.h"
 #include "bodystream.h"
+#include "net.h"
 
 // Stream over a string that sometimes pretends no data has arrived yet,
 // like a real TCP socket.
@@ -166,6 +167,38 @@ int main(int argc, char** argv) {
     std::string out3;
     for (int c; (c = bs3.read()) >= 0;) out3 += (char)c;
     CHECK(out3 == body);
+  }
+
+  printf("adsbdb route / aircraft (captured responses)\n");
+  {
+    RouteInfo r;
+    memset(&r, 0, sizeof(r));
+    StringStream rs(slurp("data/adsbdb_route.json"), true);
+    BodyStream rb(rs, false, 2000);
+    CHECK(parseRouteJson(rb, r) == 1);
+    CHECK(strcmp(r.flight, "BA123") == 0);
+    CHECK(strcmp(r.airline, "British Airways") == 0);
+    CHECK(strcmp(r.radio, "SPEEDBIRD") == 0);
+    CHECK(strcmp(r.from.code, "LHR") == 0 && strcmp(r.to.code, "DOH") == 0);
+    CHECK(strcmp(r.from.city, "London") == 0 && strcmp(r.to.city, "Doha") == 0);
+    CHECK(strcmp(r.from.name, "London Heathrow Airport") == 0);
+    CHECK(fabsf(r.from.lat - 51.4706f) < 1e-3f && fabsf(r.to.lon - 51.60806f) < 1e-3f);
+    printf("  route: %s %s %s -> %s (%s)\n", r.flight, r.airline, r.from.code, r.to.code, r.to.name);
+
+    RouteInfo u;
+    memset(&u, 0, sizeof(u));
+    StringStream us(slurp("data/adsbdb_unknown.json"), false);
+    CHECK(parseRouteJson(us, u) == 0);
+    StringStream bad(std::string("{\"response\":{\"flightroute\":{"), false);
+    CHECK(parseRouteJson(bad, u) == -1);
+
+    AirframeInfo a;
+    memset(&a, 0, sizeof(a));
+    StringStream as(slurp("data/adsbdb_aircraft.json"), true);
+    CHECK(parseAirframeJson(as, a) == 1);
+    CHECK(a.maker[0] && a.model[0] && a.owner[0]);
+    CHECK(strncmp(a.photoUrl, "https://", 8) == 0);
+    printf("  aircraft: %s / %s / %s / %s / %s\n", a.maker, a.model, a.icaoType, a.owner, a.country);
   }
 
   // Optional: real captured responses passed on the command line.
