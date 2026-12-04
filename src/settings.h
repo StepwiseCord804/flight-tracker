@@ -45,7 +45,10 @@ void settingsBuildUrl(char* buf, size_t len);
 void settingsBuildUrlFor(const char* source, char* buf, size_t len);
 // Connects to WiFi, starting the captive setup portal if there are no saved
 // credentials (or if forcePortal is true). Never returns without WiFi.
-void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char* apName));
+// onWaiting (optional) is called while retrying a saved network that isn't
+// reachable (the portal never opens by itself once a network is saved).
+void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char* apName),
+                         void (*onWaiting)(const char* ssid, int attempt) = nullptr);
 
 // Validates and applies values typed into a form (setup portal or settings
 // page), then saves them. Empty lat AND lon means "detect automatically". Either all are applied or none: returns nullptr on

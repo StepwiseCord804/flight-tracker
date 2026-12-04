@@ -14,6 +14,9 @@ struct NetStatus {
   bool fetching = false;
   char error[48] = "";
   char source[16] = "";        // data source that answered last
+  uint16_t wifiDrops = 0;      // WiFi disconnections since boot
+  uint32_t lastDropMs = 0;     // when the last one happened
+  char lastDropReason[28] = "";
   bool onBackup = false;       // our own source failed, using another one
   char backupReason[48] = "";
 };

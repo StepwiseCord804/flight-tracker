@@ -230,8 +230,13 @@ const char* settingsApplyAlerts(uint8_t alerts, const char* overheadNm, const ch
 #ifndef BOARD_AMOLED18  // the keychain has no setup portal
 static bool shouldSave = false;
 
-void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*)) {
+void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*),
+                         void (*onWaiting)(const char* ssid, int attempt)) {
   WiFi.mode(WIFI_STA);
+  // Mesh / several access points: scan every channel and join the strongest
+  WiFi.setScanMethod(WIFI_ALL_CHANNEL_SCAN);
+  WiFi.setSortMethod(WIFI_CONNECT_AP_BY_SIGNAL);
+  WiFi.setAutoReconnect(true);
 
   char lat[16], lon[16], radius[8], refresh[8];
   lat[0] = lon[0] = 0;  // empty = automatic
@@ -274,8 +279,22 @@ void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*)) {
   });
 
   const char* apPass = settingsApPassword();
+  // With a network already saved, never fall into the setup portal on our own
+  // (e.g. after a router outage): keep retrying it instead. Setup is still
+  // there on purpose: hold the screen at start-up, or for 5 s while running.
+  bool saved = wm.getWiFiIsSaved();
+  if (!forcePortal && saved) wm.setEnableConfigPortal(false);
   bool ok = forcePortal ? wm.startConfigPortal(SETUP_AP_NAME, apPass)
                         : wm.autoConnect(SETUP_AP_NAME, apPass);
+  for (int attempt = 1; !ok && !forcePortal && saved; attempt++) {
+    if (onWaiting) onWaiting(WiFi.SSID().c_str(), attempt);
+    Serial.printf("[wifi] saved network not reachable, retry %d\n", attempt);
+    delay(10000);
+    WiFi.disconnect(false);
+    WiFi.begin();
+    for (int i = 0; i < 100 && WiFi.status() != WL_CONNECTED; i++) delay(100);
+    ok = WiFi.status() == WL_CONNECTED;
+  }
 
   if (shouldSave) {
     const char* err = settingsApply(pLat.getValue(), pLon.getValue(), pRadius.getValue(),

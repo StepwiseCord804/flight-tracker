@@ -130,7 +130,18 @@ static void handleRoot(const char* message = nullptr, bool error = false,
     if (st.onBackup) b += "<br><small style='color:#ffb36b'>backup: your source failed (" + esc(st.backupReason) + ")</small>";
     b += "</td></tr>";
   }
-  b += "<tr><td>WiFi</td><td>" + esc(WiFi.SSID().c_str()) + " (" + String(WiFi.RSSI()) + " dBm)</td></tr>";
+  {
+    int rssi = WiFi.RSSI();
+    const char* q = rssi > -60 ? "good" : rssi > -70 ? "OK" : rssi > -80 ? "weak" : "very weak";
+    b += "<tr><td>WiFi</td><td>" + esc(WiFi.SSID().c_str()) + "<br><small>signal " + String(rssi) +
+         " dBm (" + q + ")</small></td></tr>";
+    String drops = String(st.wifiDrops);
+    if (st.wifiDrops) {
+      drops += "<br><small>last: " + esc(st.lastDropReason) + ", " +
+               String((millis() - st.lastDropMs) / 60000) + " min ago</small>";
+    }
+    b += "<tr><td>WiFi drops since start</td><td>" + drops + "</td></tr>";
+  }
   b += "<tr><td>Address</td><td>" + WiFi.localIP().toString() + "</td></tr>";
   snprintf(buf, sizeof(buf), "%lud %luh %lum", millis() / 86400000UL, (millis() / 3600000UL) % 24,
            (millis() / 60000UL) % 60);

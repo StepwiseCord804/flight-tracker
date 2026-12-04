@@ -368,19 +368,80 @@ bool netGetAirframe(const char* hex, AirframeInfo& out) {
 }
 
 // ---------------------------------------------------------------------------
-static void netTask(void*) {
-  uint32_t lastReconnect = 0;
-  for (;;) {
-    if (WiFi.status() != WL_CONNECTED) {
-      setError("WiFi disconnected");
+// WiFi drops: why, and how we get back
+// ---------------------------------------------------------------------------
+static volatile uint8_t dropReason = 0;
+static volatile bool dropped = false;
+
+static const char* dropReasonText(uint8_t r) {
+  switch (r) {
+    case 2: case 4: return "router timed us out";
+    case 3: case 8: return "router let us go";
+    case 15: case 204: return "password handshake failed";
+    case 200: return "lost the router's signal";
+    case 201: return "network not found";
+    case 202: return "wrong password";
+    case 203: return "router refused us";
+    case 6: case 7: return "router forgot us";
+    default: return "";
+  }
+}
+
+static void onWifiEvent(WiFiEvent_t, WiFiEventInfo_t info) {
+  dropReason = info.wifi_sta_disconnected.reason;
+  dropped = true;  // recorded by the net task (not safe to lock here)
+}
+
+// Lets the ESP32's own auto-reconnect work first (calling reconnect() while it
+// is mid-attempt only restarts it), then starts afresh, and as a last resort
+// restarts the board.
+static void handleWifiDown(uint32_t& downSince, uint32_t& lastKick) {
 #ifndef BOARD_AMOLED18  // the keychain's open-WiFi finder does its own connecting
-      if (millis() - lastReconnect > 15000) {
-        lastReconnect = millis();
-        WiFi.reconnect();
-      }
+  uint32_t down = millis() - downSince;
+  if (down > 10 * 60 * 1000UL) {
+    Serial.println("[wifi] down for 10 minutes: restarting");
+    delay(100);
+    ESP.restart();
+  }
+  if (down > 20000 && millis() - lastKick > 30000) {
+    lastKick = millis();
+    Serial.printf("[wifi] still down after %lus: reconnecting from scratch\n", down / 1000);
+    WiFi.disconnect(false);
+    WiFi.begin();  // saved network
+  }
 #endif
+}
+
+static void netTask(void*) {
+  uint32_t downSince = 0, lastKick = 0;
+  for (;;) {
+    if (dropped) {
+      dropped = false;
+      uint8_t r = dropReason;
+      const char* why = dropReasonText(r);
+      Lock l;
+      status.wifiDrops++;
+      status.lastDropMs = millis();
+      if (why[0]) strlcpy(status.lastDropReason, why, sizeof(status.lastDropReason));
+      else snprintf(status.lastDropReason, sizeof(status.lastDropReason), "reason %u", r);
+      Serial.printf("[wifi] disconnected: %s (%u), signal was %d dBm\n", status.lastDropReason, r,
+                    WiFi.RSSI());
+    }
+    if (WiFi.status() != WL_CONNECTED) {
+      if (!downSince) downSince = millis();
+      {
+        Lock l;
+        snprintf(status.error, sizeof(status.error), "WiFi lost%s%s", status.lastDropReason[0] ? ": " : "",
+                 status.lastDropReason);
+      }
+      handleWifiDown(downSince, lastKick);
       vTaskDelay(pdMS_TO_TICKS(500));
       continue;
+    }
+    if (downSince) {
+      Serial.printf("[wifi] back after %lus, signal %d dBm\n", (millis() - downSince) / 1000, WiFi.RSSI());
+      downSince = 0;
+      fetchNow = true;  // catch up straight away
     }
     if (fetchPaused) {  // e.g. the keychain doesn't know where it is yet
       vTaskDelay(pdMS_TO_TICKS(200));
@@ -488,6 +549,7 @@ bool netWifiLocate(float& lat, float& lon, int32_t& accuracyM) {
 
 void netBegin() {
   mtx = xSemaphoreCreateMutex();
+  WiFi.onEvent(onWifiEvent, ARDUINO_EVENT_WIFI_STA_DISCONNECTED);
   status.nextFetchMs = millis();
   // TLS needs a generous stack.
   xTaskCreatePinnedToCore(netTask, "net", NET_STACK, nullptr, 1, &netTaskHandle, 0);

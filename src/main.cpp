@@ -39,7 +39,11 @@ void setup() {
   }
 
   uiSplash("Flight Tracker", "Connecting to WiFi...");
-  settingsConnectWifi(portal, uiShowPortal);
+  settingsConnectWifi(portal, uiShowPortal, [](const char* ssid, int attempt) {
+    char l1[48];
+    snprintf(l1, sizeof(l1), "Waiting for \"%s\" (try %d)", ssid, attempt);
+    uiSplash("No WiFi", l1, "Hold the screen at start-up for setup");
+  });
   logMem("wifi");
 
   // Location, unless it was entered by hand: nearby WiFi networks first
