@@ -258,6 +258,33 @@ static void netTask(void*) {
   }
 }
 
+bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen) {
+  static const char* urls[] = {"https://ipapi.co/json/", "https://ipwho.is/"};
+  for (const char* url : urls) {
+    Request req;
+    int code = req.get(url);
+    if (code != 200) {
+      Serial.printf("[geo] %s -> %d\n", url, code);
+      continue;
+    }
+    JsonDocument filter;
+    filter["latitude"] = true;
+    filter["longitude"] = true;
+    filter["city"] = true;
+    JsonDocument doc;
+    if (deserializeJson(doc, req.stream(), DeserializationOption::Filter(filter))) continue;
+    if (!doc["latitude"].is<float>() || !doc["longitude"].is<float>()) continue;
+    float la = doc["latitude"], lo = doc["longitude"];
+    if (la == 0 && lo == 0) continue;
+    lat = la;
+    lon = lo;
+    copyTrim(city, cityLen, doc["city"] | "");
+    Serial.printf("[geo] %.4f, %.4f (%s) from %s\n", lat, lon, city, url);
+    return true;
+  }
+  return false;
+}
+
 void netBegin() {
   mtx = xSemaphoreCreateMutex();
   status.nextFetchMs = millis();

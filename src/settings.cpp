@@ -11,6 +11,11 @@ void settingsLoad() {
   prefs.begin("flights", true);
   settings.lat = prefs.getFloat("lat", DEFAULT_LAT);
   settings.lon = prefs.getFloat("lon", DEFAULT_LON);
+  // Boards set up before automatic location existed have no "locset" key:
+  // count their location as user-set only if it isn't the built-in default.
+  bool isDefault = fabsf(settings.lat - DEFAULT_LAT) < 1e-4f && fabsf(settings.lon - DEFAULT_LON) < 1e-4f;
+  settings.locSet = prefs.getBool("locset", !isDefault);
+  settings.locCity[0] = 0;
   settings.radiusNm = prefs.getUShort("radius", DEFAULT_RADIUS_NM);
   settings.refreshSec = prefs.getUShort("refresh", DEFAULT_REFRESH_SEC);
   settings.brightness = prefs.getUChar("bright", DEFAULT_BRIGHTNESS);
@@ -28,6 +33,7 @@ void settingsSave() {
   prefs.begin("flights", false);
   prefs.putFloat("lat", settings.lat);
   prefs.putFloat("lon", settings.lon);
+  prefs.putBool("locset", settings.locSet);
   prefs.putUShort("radius", settings.radiusNm);
   prefs.putUShort("refresh", settings.refreshSec);
   prefs.putUChar("bright", settings.brightness);
@@ -86,10 +92,20 @@ static bool parseNum(const char* s, double lo, double hi, double& out) {
 
 const char* settingsApply(const char* lat, const char* lon, const char* radius,
                           const char* refresh, const char* source, const char* brightness) {
-  double la, lo, r, rf, br = settings.brightness;
-  if (!parseNum(lat, -90, 90, la)) return "Latitude must be a number from -90 to 90";
-  if (!parseNum(lon, -180, 180, lo)) return "Longitude must be a number from -180 to 180";
-  if (la == 0 && lo == 0) return "Please enter your location";
+  double la = settings.lat, lo = settings.lon, r, rf, br = settings.brightness;
+  auto blank = [](const char* s) {
+    if (!s) return true;
+    while (isspace((uint8_t)*s)) s++;
+    return *s == 0;
+  };
+  bool autoLoc = blank(lat) && blank(lon);
+  if (!autoLoc) {
+    if (blank(lat) || blank(lon))
+      return "Enter both latitude and longitude, or leave both empty for automatic";
+    if (!parseNum(lat, -90, 90, la)) return "Latitude must be a number from -90 to 90";
+    if (!parseNum(lon, -180, 180, lo)) return "Longitude must be a number from -180 to 180";
+    if (la == 0 && lo == 0) return "Please enter your location (or leave both empty)";
+  }
   if (!parseNum(radius, 1, 250, r)) return "Radius must be 1 to 250 nautical miles";
   if (!parseNum(refresh, 2, 3600, rf)) return "Refresh must be 2 to 3600 seconds";
   if (brightness && !parseNum(brightness, 5, 255, br)) return "Brightness must be 5 to 255";
@@ -104,6 +120,7 @@ const char* settingsApply(const char* lat, const char* lon, const char* radius,
   if (!known) return "Source must be adsblol, adsbfi, airplaneslive or an http:// URL";
 
   if ((uint16_t)r != settings.radiusNm) settings.zoomIdx = 255;  // re-pick zoom
+  settings.locSet = !autoLoc;
   settings.lat = la;
   settings.lon = lo;
   settings.radiusNm = (uint16_t)r;
@@ -120,21 +137,28 @@ void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*)) {
   WiFi.mode(WIFI_STA);
 
   char lat[16], lon[16], radius[8], refresh[8];
-  snprintf(lat, sizeof(lat), "%.5f", settings.lat);
-  snprintf(lon, sizeof(lon), "%.5f", settings.lon);
+  lat[0] = lon[0] = 0;  // empty = automatic
+  if (settings.locSet) {
+    snprintf(lat, sizeof(lat), "%.5f", settings.lat);
+    snprintf(lon, sizeof(lon), "%.5f", settings.lon);
+  }
   snprintf(radius, sizeof(radius), "%u", settings.radiusNm);
   snprintf(refresh, sizeof(refresh), "%u", settings.refreshSec);
 
   WiFiManager wm;
   WiFiManagerParameter hdr("<hr><h3>Flight tracker</h3>");
-  WiFiManagerParameter pLat("lat", "Your latitude (e.g. 51.4700)", lat, 15);
-  WiFiManagerParameter pLon("lon", "Your longitude (e.g. -0.4543)", lon, 15);
+  WiFiManagerParameter locHelp(
+      "<p style='font-size:13px'>Leave latitude and longitude <b>empty</b> to find your "
+      "location automatically (accurate to a few miles), or enter exact values.</p>");
+  WiFiManagerParameter pLat("lat", "Latitude (empty = automatic)", lat, 15);
+  WiFiManagerParameter pLon("lon", "Longitude (empty = automatic)", lon, 15);
   WiFiManagerParameter pRadius("radius", "Radius in nautical miles (1-250)", radius, 5);
   WiFiManagerParameter pRefresh("refresh", "Refresh interval, seconds", refresh, 5);
   WiFiManagerParameter pSource(
       "source", "Source: adsblol, adsbfi, airplaneslive, or http://.../aircraft.json",
       settings.source, sizeof(settings.source) - 1);
   wm.addParameter(&hdr);
+  wm.addParameter(&locHelp);
   wm.addParameter(&pLat);
   wm.addParameter(&pLon);
   wm.addParameter(&pRadius);

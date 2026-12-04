@@ -29,9 +29,24 @@ void setup() {
   uiSplash("Flight Tracker", "Connecting to WiFi...");
   settingsConnectWifi(portal, uiShowPortal);
 
-  char url[48];
-  snprintf(url, sizeof(url), "http://%s", WiFi.localIP().toString().c_str());
-  uiSplash("Connected", "Settings page:", url);
+  if (!settings.locSet) {
+    uiSplash("Finding your location", "from your internet connection...");
+    float la, lo;
+    if (netGeolocate(la, lo, settings.locCity, sizeof(settings.locCity))) {
+      settings.lat = la;  // remembered in case the lookup fails next time
+      settings.lon = lo;
+      settingsSave();
+    } else {
+      Serial.println("[geo] lookup failed, using last known location");
+    }
+  }
+
+  char url[48], where[48];
+  snprintf(url, sizeof(url), "Settings: http://%s", WiFi.localIP().toString().c_str());
+  if (settings.locSet) snprintf(where, sizeof(where), "Centred on %.3f, %.3f", settings.lat, settings.lon);
+  else if (settings.locCity[0]) snprintf(where, sizeof(where), "Centred near %s", settings.locCity);
+  else snprintf(where, sizeof(where), "Location not found - set it in Settings");
+  uiSplash("Connected", where, url);
   Serial.printf("[boot] IP %s, home %.4f,%.4f, radius %u nm, source %s\n",
                 WiFi.localIP().toString().c_str(), settings.lat, settings.lon,
                 settings.radiusNm, settings.source);

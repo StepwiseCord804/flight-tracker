@@ -4,6 +4,8 @@
 struct Settings {
   float lat;
   float lon;
+  bool locSet;         // true: user entered lat/lon; false: detect automatically
+  char locCity[32];    // place name from automatic detection (not saved)
   uint16_t radiusNm;
   uint16_t refreshSec;
   uint8_t brightness;
@@ -22,7 +24,7 @@ void settingsBuildUrl(char* buf, size_t len);
 void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char* apName));
 
 // Validates and applies values typed into a form (setup portal or settings
-// page), then saves them. Either all are applied or none: returns nullptr on
+// page), then saves them. Empty lat AND lon means "detect automatically". Either all are applied or none: returns nullptr on
 // success, otherwise a message saying what is wrong. brightness may be null.
 const char* settingsApply(const char* lat, const char* lon, const char* radius,
                           const char* refresh, const char* source, const char* brightness);

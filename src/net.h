@@ -34,6 +34,11 @@ struct AirframeInfo {
 };
 
 void netBegin();
+
+// Approximate location of this internet connection (IP geolocation via
+// ipapi.co, falling back to ipwho.is). Usually within a few miles.
+// Blocking; call once after WiFi connects.
+bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen);
 // Copies the latest aircraft list into out if it is newer than out.version.
 // Returns true if out was updated.
 bool netGetAircraft(AircraftList& out);

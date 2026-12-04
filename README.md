@@ -33,8 +33,8 @@ Layout of the main screen:
 - **Detail view** – tap any plane: route (e.g. `LHR → DOH`), airline, registration,
   aircraft model and owner, altitude, vertical rate, speed, track, squawk.
 - **Emergencies** – squawk 7500/7600/7700 aircraft blink red.
-- **Phone-based setup** – WiFi, your location, radius and data source are set from
-  a captive portal; nothing to hard-code.
+- **Phone-based setup** – WiFi, radius and data source are set from a captive
+  portal; your location is detected automatically (or enter exact coordinates).
 - **Works with your own receiver** – point it at a local `readsb`/`dump1090`/`tar1090`
   `aircraft.json` for unlimited, real-time updates.
 - Zoom (2–150 nm), 4 brightness levels, RGB LED shows errors (red) and fetches (blue).
@@ -132,8 +132,10 @@ Libraries are downloaded automatically and the display driver is configured in
    your own instead, set `SETUP_AP_PASSWORD` in `src/config.h` and rebuild.)
 2. A setup page opens (or browse to `http://192.168.4.1`). Tap **Configure WiFi**.
 3. Pick your network, enter the password, and fill in:
-   - **Latitude / Longitude** of your home in decimal degrees
-     (right-click a spot in Google Maps to copy them).
+   - **Latitude / Longitude**: leave both **empty** and the tracker finds your
+     location automatically from your internet connection (usually within a few
+     miles). For an exact spot, right-click your home in Google Maps and copy the
+     two numbers in.
    - **Radius** in nautical miles (default 80).
    - **Refresh interval** in seconds (default 10).
    - **Source** (see below).

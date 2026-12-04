@@ -80,6 +80,11 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   char buf[64];
   if (st.lastOkMs) snprintf(buf, sizeof(buf), "%lus ago", (millis() - st.lastOkMs) / 1000);
   else strcpy(buf, "not yet");
+  snprintf(buf, sizeof(buf), "%.4f, %.4f", settings.lat, settings.lon);
+  b += "<tr><td>Centred on</td><td>" + String(buf) + "<br><small>" +
+       (settings.locSet ? String("entered by you")
+                        : "automatic" + (settings.locCity[0] ? ", near " + esc(settings.locCity) : String())) +
+       "</small></td></tr>";
   b += "<tr><td>Aircraft in range</td><td>" + String(st.kept) + "</td></tr>";
   b += "<tr><td>Last update</td><td>" + String(buf) + "</td></tr>";
   if (st.error[0]) b += "<tr><td>Problem</td><td style='color:#ff7b7b'>" + esc(st.error) + "</td></tr>";
@@ -96,11 +101,15 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   b += F("<h2>Settings</h2><form class='card' method='post' action='/save'>");
   b += F("<div class='row'><div><label>Latitude</label>");
   snprintf(buf, sizeof(buf), "%.5f", settings.lat);
-  b += "<input name='lat' inputmode='decimal' value='" + String(buf) + "'></div>";
+  b += "<input name='lat' inputmode='decimal' placeholder='automatic' value='" +
+       (settings.locSet ? String(buf) : String()) + "'></div>";
   b += F("<div><label>Longitude</label>");
   snprintf(buf, sizeof(buf), "%.5f", settings.lon);
-  b += "<input name='lon' inputmode='decimal' value='" + String(buf) + "'></div></div>";
-  b += F("<small>Tip: right-click your home in Google Maps to copy its coordinates.</small>");
+  b += "<input name='lon' inputmode='decimal' placeholder='automatic' value='" +
+       (settings.locSet ? String(buf) : String()) + "'></div></div>";
+  b += F("<small>Leave both empty to find your location automatically from your internet "
+         "connection (accurate to a few miles). For an exact spot, right-click your home "
+         "in Google Maps and copy its coordinates.</small>");
   b += F("<div class='row'><div><label>Radius (nautical miles)</label>");
   b += "<input name='radius' type='number' min='1' max='250' value='" + String(settings.radiusNm) + "'></div>";
   b += F("<div><label>Refresh (seconds)</label>");
