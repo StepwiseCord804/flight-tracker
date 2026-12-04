@@ -47,15 +47,6 @@
 // Auto-zoom: fit this many of the nearest airborne planes on the radar
 #define AUTOZOOM_PLANES      5
 
-// Night clock (all but the brightness cap can be changed on the settings page)
-#define DEFAULT_CLOCK_MODE   1      // 0 off, 1 at night, 2 when the sky is empty, 3 both
-#define DEFAULT_CLOCK_FROM   23     // night starts (hour, 0-23)
-#define DEFAULT_CLOCK_TO     7      // night ends (hour, 0-23)
-#define CLOCK_MAX_BRIGHT     40     // backlight cap while the night clock is up
-#define CLOCK_EMPTY_MIN      3      // "sky is empty" after this many minutes
-#define CLOCK_WAKE_SEC       60     // a tap shows the radar for this long
-#define NTP_SERVER_1         "pool.ntp.org"
-#define NTP_SERVER_2         "time.google.com"
 
 // Alerts (all can be changed on the settings page)
 #define DEFAULT_OVERHEAD_NM      2      // "overhead" = passes within this distance

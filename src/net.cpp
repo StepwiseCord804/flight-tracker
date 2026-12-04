@@ -360,8 +360,6 @@ bool netGetAirframe(const char* hex, AirframeInfo& out) {
 }
 
 // ---------------------------------------------------------------------------
-static void refreshTimeZone();
-
 static void netTask(void*) {
   uint32_t lastReconnect = 0;
   for (;;) {
@@ -392,8 +390,6 @@ static void netTask(void*) {
     }
     if (cs[0]) lookupRoute(cs);
     if (hex[0]) lookupAirframe(hex);
-    refreshTimeZone();
-
     if (phex[0]) {
       // A photo is the least important download: if memory is short (another
       // HTTPS connection needs ~40 KB) skip it rather than risk the main fetch.
@@ -435,25 +431,6 @@ bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen, int32_t& u
   return false;
 }
 
-void netSetClock() {
-  configTime(settingsUtcOffsetSec(), 0, NTP_SERVER_1, NTP_SERVER_2);
-  Serial.printf("[time] UTC offset %ld s\n", (long)settingsUtcOffsetSec());
-}
-
-// Re-checks the time zone now and then, so summer time changes apply.
-static void refreshTimeZone() {
-  static uint32_t last = millis();
-  if (millis() - last < 6UL * 3600 * 1000) return;
-  last = millis();
-  float la, lo;
-  char city[32];
-  int32_t off = INT32_MIN;
-  if (netGeolocate(la, lo, city, sizeof(city), off) && off != INT32_MIN && off != settings.tzAutoSec) {
-    settings.tzAutoSec = off;
-    settingsSave();
-    netSetClock();
-  }
-}
 
 static TaskHandle_t netTaskHandle = nullptr;
 static const uint32_t NET_STACK = 16384;

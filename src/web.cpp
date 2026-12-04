@@ -204,27 +204,6 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   }
   b += F("</select>");
 
-  // Night clock
-  b += F("<label>Night clock</label><select name='clk'>");
-  static const char* modes[] = {"Off", "At night", "When the sky is empty", "At night or when the sky is empty"};
-  for (int m = 0; m < 4; m++)
-    b += "<option value='" + String(m) + "'" + (settings.clockMode == m ? " selected" : "") + ">" + modes[m] + "</option>";
-  b += F("</select>");
-  b += "<div class='row'><div><label>Night from (hour)</label><input name='clkf' type='number' min='0' "
-       "max='23' value='" + String(settings.clockFrom) + "'></div><div><label>until (hour)</label><input "
-       "name='clkt' type='number' min='0' max='23' value='" + String(settings.clockTo) + "'></div></div>";
-  b += String("<label class='chk'><input type='checkbox' name='c12'") + (settings.clock12h ? " checked" : "") +
-       ">12-hour clock</label>";
-  char tzv[12] = "", tzauto[24];
-  if (settings.tzMinutes != TZ_AUTO) snprintf(tzv, sizeof(tzv), "%g", settings.tzMinutes / 60.0);
-  snprintf(tzauto, sizeof(tzauto), "auto (now UTC%+g)", settings.tzAutoSec / 3600.0);
-  b += "<label>Time zone: hours from UTC</label><input name='tz' placeholder='" + String(tzauto) +
-       "' value='" + String(tzv) + "'><small>Leave empty to follow your location, including summer time.</small>";
-  struct tm now;
-  if (getLocalTime(&now, 0)) {
-    strftime(tzv, sizeof(tzv), "%H:%M", &now);
-    b += "<small> Time on the tracker now: <b>" + String(tzv) + "</b></small>";
-  }
   b += F("<button type='submit'>Save display</button></form>");
   pagePart(b);
 
@@ -294,12 +273,8 @@ static void handleAlerts() {
 
 static void handleDisplay() {
   String bright = server.arg("bright");
-  int32_t oldTz = settingsUtcOffsetSec();
-  const char* err = settingsApplyDisplay(
-      server.hasArg("map"), bright.length() ? bright.c_str() : nullptr, server.hasArg("azoom"),
-      server.arg("clk").c_str(), server.arg("clkf").c_str(), server.arg("clkt").c_str(),
-      server.hasArg("c12"), server.arg("tz").c_str());
-  if (!err && settingsUtcOffsetSec() != oldTz) netSetClock();  // new time zone
+  const char* err = settingsApplyDisplay(server.hasArg("map"), bright.length() ? bright.c_str() : nullptr,
+                                         server.hasArg("azoom"));
   handleRoot(err ? err : "Display saved", err != nullptr);
 }
 

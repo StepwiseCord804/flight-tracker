@@ -35,10 +35,7 @@ static TFT_eSPI tft;
 static SPIClass touchSpi(VSPI);
 static XPT2046_Touchscreen ts(XPT2046_CS, XPT2046_IRQ);
 
-enum View { V_RADAR, V_LIST, V_DETAIL, V_CLOCK };
-static bool clockNight = false;     // night clock is up because it's night (dim it)
-static uint32_t lastPlaneMs = 0;    // last time any plane was in range
-static uint32_t clockWakeUntil = 0; // a tap keeps the clock away until then
+enum View { V_RADAR, V_LIST, V_DETAIL };
 static View view = V_RADAR;
 static bool viewDirty = true;     // full redraw needed
 static AircraftList list;         // local copy of net data
@@ -252,7 +249,6 @@ static void updateBacklight() {
     t = t < 0 ? 0 : t > 1 ? 1 : t;
     target = AUTO_BRIGHT_MIN + (AUTO_BRIGHT_MAX - AUTO_BRIGHT_MIN) * t * t;  // eyes are logarithmic-ish
   }
-  if (view == V_CLOCK && clockNight && target > CLOCK_MAX_BRIGHT) target = CLOCK_MAX_BRIGHT;
   backlight += (target - backlight) * (settings.brightness ? 1.0f : 0.15f);  // glide when automatic
   setBacklight((uint8_t)roundf(backlight));
 }
@@ -1539,88 +1535,6 @@ static void detailTap(int x, int y) {
 }
 
 // ---------------------------------------------------------------------------
-// Night clock
-// ---------------------------------------------------------------------------
-static bool isNightNow() {
-  struct tm t;
-  if (!getLocalTime(&t, 0)) return false;  // clock not set yet
-  int h = t.tm_hour, f = settings.clockFrom, to = settings.clockTo;
-  if (f == to) return false;
-  return f < to ? (h >= f && h < to) : (h >= f || h < to);
-}
-
-static bool clockWanted() {
-  if (!settings.clockMode || (int32_t)(millis() - clockWakeUntil) < 0) return false;
-  clockNight = (settings.clockMode & 1) && isNightNow();
-  bool empty = (settings.clockMode & 2) && millis() - lastPlaneMs > CLOCK_EMPTY_MIN * 60000UL;
-  return clockNight || empty;
-}
-
-static void drawClock(bool full) {
-  if (full) tft.fillScreen(C_BG);
-  const uint16_t col = clockNight ? scale565(C_ACCENT, 0.55f) : C_ACCENT;
-  const uint16_t dim = clockNight ? scale565(C_DIM, 0.7f) : C_DIM;
-  struct tm t;
-  bool ok = getLocalTime(&t, 0);
-  char hm[8], buf[64];
-  if (!ok) strcpy(hm, "--:--");
-  else if (settings.clock12h) snprintf(hm, sizeof(hm), "%d:%02d", t.tm_hour % 12 ? t.tm_hour % 12 : 12, t.tm_min);
-  else snprintf(hm, sizeof(hm), "%02d:%02d", t.tm_hour, t.tm_min);
-
-  tft.setTextDatum(MC_DATUM);
-  tft.setTextColor(col, C_BG);
-  tft.setTextPadding(SCR_W - 40);
-  tft.drawString(hm, SCR_W / 2 - (settings.clock12h ? 14 : 0), 76, 8);
-  tft.setTextPadding(0);
-  if (settings.clock12h) {
-    int w = tft.textWidth(hm, 8);
-    tft.setTextDatum(TL_DATUM);
-    tft.setTextColor(col, C_BG);
-    tft.drawString(ok && t.tm_hour >= 12 ? "PM" : "AM", SCR_W / 2 - 14 + w / 2 + 6, 48, 4);
-  }
-
-  if (ok) strftime(buf, sizeof(buf), "%A %e %B", &t);
-  else strcpy(buf, "Setting the clock...");
-  putText(buf, SCR_W / 2, 140, 4, dim, SCR_W - 16, MC_DATUM);
-
-  // Planes summary
-  int airborne = 0;
-  for (int i = 0; i < list.count; i++) airborne += !list.ac[i].onGround;
-  if (airborne == 1) strcpy(buf, "1 plane nearby");
-  else snprintf(buf, sizeof(buf), "%d planes nearby", airborne);
-  putText(buf, SCR_W / 2, 176, 2, dim, SCR_W - 16, MC_DATUM);
-  buf[0] = 0;
-  for (int i = 0; i < list.count; i++) {
-    const Aircraft& a = list.ac[i];
-    if (a.onGround) continue;
-    char alt[16], d[8];
-    fmtAlt(a, alt, sizeof(alt), true);
-    fmtDist(a.distNm, d, sizeof(d));
-    snprintf(buf, sizeof(buf), "Nearest: %s, %s nm %s, %s ft", a.label(), d, geo::compass(a.bearing), alt);
-    break;
-  }
-  putText(buf, SCR_W / 2, 196, 2, dim, SCR_W - 16, MC_DATUM);
-
-  // Alert, if any
-  char l1[48], l2[64];
-  if (alertText(l1, sizeof(l1), l2, sizeof(l2))) {
-    uint16_t bg = alertColor(alert.kind);
-    tft.fillRect(0, 214, SCR_W, 26, bg);
-    tft.setTextDatum(ML_DATUM);
-    tft.setTextColor(TFT_WHITE, bg);
-    tft.drawString(l1, 6, 227, 2);
-  } else {
-    tft.fillRect(0, 214, SCR_W, 26, C_BG);
-  }
-}
-
-static void clockTap() {
-  clockWakeUntil = millis() + CLOCK_WAKE_SEC * 1000UL;
-  view = V_RADAR;
-  viewDirty = true;
-}
-
-// ---------------------------------------------------------------------------
 // Touch
 // ---------------------------------------------------------------------------
 static bool readTouch(int& x, int& y) {
@@ -1655,13 +1569,11 @@ static void handleTouch() {
       viewDirty = true;
       return;
     }
-    if (settings.clockMode) clockWakeUntil = millis() + CLOCK_WAKE_SEC * 1000UL;  // still using it
     View before = view;
     switch (view) {
       case V_RADAR: radarTap(x, y); break;
       case V_LIST: listTap(x, y); break;
       case V_DETAIL: detailTap(x, y); break;
-      case V_CLOCK: clockTap(); return;
     }
     if (view == V_DETAIL && before != V_DETAIL) {
       detailBack = before;
@@ -1722,7 +1634,6 @@ void uiBegin() {
     Serial.println("[ui] sprite alloc failed, using direct drawing");
   }
 
-  lastPlaneMs = millis();  // don't start in "empty sky" mode
   // Zoom levels that fit inside the fetch radius
   zoomCount = 0;
   for (uint16_t z : ZOOM_LEVELS_NM) {
@@ -1779,21 +1690,11 @@ void uiLoop() {
   if (fresh) {
     updateTrails();
     autoZoomUpdate();
-    if (list.count) lastPlaneMs = millis();
   }
   if (fresh && listScroll >= list.count) listScroll = 0;
   checkAlerts();
   updateLed();
   updateBacklight();
-
-  // Night clock: switch to it / back once a second
-  static uint32_t lastClockCheck = 0;
-  if (millis() - lastClockCheck >= 1000) {
-    lastClockCheck = millis();
-    bool want = clockWanted();
-    if (want && view != V_CLOCK) { view = V_CLOCK; viewDirty = true; }
-    else if (!want && view == V_CLOCK) { view = V_RADAR; viewDirty = true; }
-  }
 
   static uint32_t lastPanel = 0, lastFrame = 0;
   uint32_t now = millis();
@@ -1839,14 +1740,6 @@ void uiLoop() {
       if (detailClear || now - lastPanel >= 200) {  // poll lookups ~5x/s
         lastPanel = now;
         drawDetail();
-      }
-      break;
-
-    case V_CLOCK:
-      if (viewDirty || now - lastPanel >= 1000) {
-        drawClock(viewDirty);
-        viewDirty = false;
-        lastPanel = now;
       }
       break;
   }

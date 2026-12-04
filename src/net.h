@@ -70,8 +70,6 @@ uint32_t netStackFree();
 // Blocking; call once after WiFi connects.
 // utcOffsetSec gets the local time offset (INT32_MIN if the answer had none).
 bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen, int32_t& utcOffsetSec);
-// (Re)starts network time with the current time zone (settingsUtcOffsetSec()).
-void netSetClock();
 // Copies the latest aircraft list into out if it is newer than out.version.
 // Returns true if out was updated.
 bool netGetAircraft(AircraftList& out);

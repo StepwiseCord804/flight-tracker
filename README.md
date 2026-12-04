@@ -38,9 +38,6 @@ Layout of the main screen:
 - **Where to look** – for every plane, the direction and angle above the horizon
   from your spot (e.g. "NE, 35 deg up"), allowing for the curve of the Earth. Shown
   on the Flight page and in the alert banners.
-- **Night clock** – a big clock with the date and the nearest plane, shown at night
-  (dimmed) and/or when the sky is empty. Time comes from the internet in your time
-  zone (found automatically, including summer time). Tap to see the radar for a minute.
 - **Auto-zoom** – the radar zooms to fit the five nearest planes. Tap the range in
   the side panel to switch it on or off.
 - **Smooth motion** – positions are dead-reckoned between fetches, so planes glide
@@ -186,8 +183,7 @@ From there you can:
   the tracker);
 - choose which **alerts** you want, how close "overhead" is, and your own list of
   rare aircraft types;
-- turn the map and auto-zoom on or off, set the brightness (or automatic), and
-  choose when the night clock appears, its hours, 12/24-hour format and time zone;
+- turn the map and auto-zoom on or off, and set the brightness (or automatic);
 - **calibrate the light sensor**: press "It's bright now" in daylight and "It's
   dark now" in a dark room (or with a finger over the sensor);
 - see whether data is coming in, free memory, restart, change the password, or
@@ -231,7 +227,6 @@ domain. To refresh them run `python3 tools/build_mapdata.py` (needs
 | Radar | the alert banner | open that plane |
 | Radar | `FLIGHTS` (top of side panel) | show the settings page address and login |
 | Radar | the range (`range 40nm` / `AUTO 40nm`) | auto-zoom on/off (`+`/`-` switch back to manual) |
-| Night clock | anywhere | show the radar for a minute |
 | List | a row | open its details |
 | List | `UP` / `DOWN` | page through the list |
 | Detail | the page, or `PAGE` | flip between Flight / Data / Aircraft |
