@@ -15,8 +15,10 @@
 #include <WiFi.h>
 
 static const int W = AMOLED_W, H = AMOLED_H;
-static const int RCX = W / 2, RCY = 226, RR = 174;  // radar circle
-static const int TOP_H = 44;                        // status line above the radar
+// The panel has rounded corners: keep text out of them (centred top/bottom
+// lines, rows inset from the sides).
+static const int RCX = W / 2, RCY = 228, RR = 170;  // radar circle
+static const int SIDE = 22;                         // side margin for list rows
 
 static const uint16_t C_BG = TFT_BLACK;
 static const uint16_t C_RING = 0x0200;
@@ -156,6 +158,20 @@ static void drawPlane(int x, int y, float trk, uint16_t col, float scale) {
   cv.fillTriangle(nx, ny, rx, ry, bx, by, col);
 }
 
+static void putText(const char* text, int x, int y, int font, uint16_t col, int maxW, uint8_t datum = TL_DATUM) {
+  char buf[64];
+  strlcpy(buf, text, sizeof(buf));
+  int n = strlen(buf);
+  while (n > 2 && cv.textWidth(buf, font) > maxW) {
+    buf[--n] = 0;
+    buf[n - 1] = '.';
+    buf[n - 2] = '.';
+  }
+  cv.setTextDatum(datum);
+  cv.setTextColor(col);
+  cv.drawString(buf, x, y, font);
+}
+
 static void statusLine(char* buf, size_t len, uint16_t& col) {
   if (WiFi.status() != WL_CONNECTED) {
     openWifiStatus(buf, len);
@@ -169,19 +185,15 @@ static void drawRadar() {
   cv.fillSprite(C_BG);
   char buf[48];
 
-  // Status line
+  // Status, centred at the top (clear of the rounded corners)
   uint16_t col;
   statusLine(buf, sizeof(buf), col);
-  cv.setTextDatum(TL_DATUM);
-  cv.setTextColor(col);
-  cv.drawString(buf, 8, 6, 2);
-  cv.setTextDatum(TR_DATUM);
-  cv.setTextColor(C_DIM);
-  snprintf(buf, sizeof(buf), "%u planes", list.count);
-  cv.drawString(buf, W - 8, 6, 2);
-  cv.setTextDatum(TL_DATUM);
-  openWifiStatus(buf, sizeof(buf));
-  if (WiFi.status() == WL_CONNECTED) cv.drawString(buf, 8, 24, 1);
+  putText(buf, W / 2, 16, 2, col, 250, TC_DATUM);
+  char net[40];
+  openWifiStatus(net, sizeof(net));
+  if (WiFi.status() == WL_CONNECTED) snprintf(buf, sizeof(buf), "%u planes  -  %s", list.count, net);
+  else snprintf(buf, sizeof(buf), "%u planes", list.count);
+  putText(buf, W / 2, 34, 1, C_DIM, 280, TC_DATUM);
 
   drawMap();
 
@@ -252,75 +264,58 @@ static void drawRadar() {
   cv.drawFastVLine(RCX, RCY - 6, 13, TFT_WHITE);
   cv.drawCircle(RCX, RCY, 3, TFT_WHITE);
 
-  // Bottom line
-  cv.setTextDatum(BL_DATUM);
-  cv.setTextColor(C_DIM);
-  snprintf(buf, sizeof(buf), "%d nm", (int)rangeNm());
-  cv.drawString(buf, 8, H - 6, 2);
-  cv.setTextDatum(BR_DATUM);
-  cv.drawString("tap for routes", W - 8, H - 6, 2);
+  // Bottom line, centred
+  snprintf(buf, sizeof(buf), "%d nm  -  tap for routes", (int)rangeNm());
+  putText(buf, W / 2, H - 14, 2, C_DIM, 260, BC_DATUM);
 }
 
 // ---------------------------------------------------------------------------
 // Route list: one row per coloured plane, nearest first
 // ---------------------------------------------------------------------------
-static void putText(const char* text, int x, int y, int font, uint16_t col, int maxW, uint8_t datum = TL_DATUM) {
-  char buf[64];
-  strlcpy(buf, text, sizeof(buf));
-  int n = strlen(buf);
-  while (n > 2 && cv.textWidth(buf, font) > maxW) {
-    buf[--n] = 0;
-    buf[n - 1] = '.';
-    buf[n - 2] = '.';
-  }
-  cv.setTextDatum(datum);
-  cv.setTextColor(col);
-  cv.drawString(buf, x, y, font);
-}
 
 static void drawList() {
   cv.fillSprite(C_BG);
   char buf[64], alt[16];
-  cv.setTextDatum(TL_DATUM);
+  cv.setTextDatum(TC_DATUM);
   cv.setTextColor(TFT_WHITE);
-  cv.drawString("Routes", 10, 8, 4);
+  cv.drawString("Routes", W / 2, 12, 4);
   uint16_t col;
   statusLine(buf, sizeof(buf), col);
-  putText(buf, W - 10, 14, 2, col, 200, TR_DATUM);
+  if (WiFi.status() != WL_CONNECTED || col != C_DIM) putText(buf, W / 2, 40, 2, col, 260, TC_DATUM);
 
   int row = 0;
-  const int top = 46, rowH = 50;
+  const int top = 60, rowH = 44;  // 8 rows end at 412, above the footer
   for (int i = 0; i < list.count && row < COLOURS; i++) {
     int s = slotOf(list.ac[i].hex);
     if (s < 0) continue;
     const Aircraft& a = list.ac[i];
     int y = top + row * rowH;
     uint16_t c = PALETTE[s];
-    cv.fillCircle(16, y + 14, 9, c);
+    cv.fillCircle(SIDE + 6, y + 13, 8, c);
 
     // Line 1: callsign, then the route on the right
-    putText(a.label(), 34, y + 2, 4, c, 130);
+    putText(a.label(), SIDE + 20, y, 4, c, 120);
     float lat, lon;
     currentPos(a, lat, lon);
     RouteInfo r;
     bool have = a.callsign[0] && netGetRoute(a.callsign, r, lat, lon, a.track);
     const char* detail = "";
     if (!a.callsign[0]) {
-      putText("no callsign", W - 10, y + 6, 2, C_DIM, 190, TR_DATUM);
+      putText("no callsign", W - SIDE, y + 5, 2, C_DIM, 170, TR_DATUM);
     } else if (!have) {
-      putText("looking up...", W - 10, y + 6, 2, C_DIM, 190, TR_DATUM);
+      putText("looking up...", W - SIDE, y + 5, 2, C_DIM, 170, TR_DATUM);
     } else if (!r.found) {
-      putText(r.error ? "lookup failed" : "route unknown", W - 10, y + 6, 2, C_DIM, 190, TR_DATUM);
+      putText(r.error ? "lookup failed" : "route unknown", W - SIDE, y + 5, 2, C_DIM, 170, TR_DATUM);
     } else {
       // "LHR > DOH" with a drawn arrow (the fonts have no arrow character)
       uint16_t rc = r.plausible ? TFT_WHITE : TFT_ORANGE;
       int wTo = cv.textWidth(r.to.code, 4), wFrom = cv.textWidth(r.from.code, 4);
-      int xr = W - 10;
-      putText(r.to.code, xr, y + 2, 4, rc, 80, TR_DATUM);
+      int xr = W - SIDE;
+      putText(r.to.code, xr, y, 4, rc, 80, TR_DATUM);
       int ax = xr - wTo - 26;
-      cv.fillTriangle(ax + 14, y + 14, ax + 4, y + 8, ax + 4, y + 20, rc);
-      cv.drawFastHLine(ax - 2, y + 14, 8, rc);
-      putText(r.from.code, ax - 6, y + 2, 4, rc, 80, TR_DATUM);
+      cv.fillTriangle(ax + 14, y + 12, ax + 4, y + 6, ax + 4, y + 18, rc);
+      cv.drawFastHLine(ax - 2, y + 12, 8, rc);
+      putText(r.from.code, ax - 6, y, 4, rc, 80, TR_DATUM);
       (void)wFrom;
       snprintf(buf, sizeof(buf), "%s - %s", r.from.city, r.to.city);
       detail = buf;
@@ -331,7 +326,7 @@ static void drawList() {
     fmtAlt(a, alt, sizeof(alt), true);
     char line2[96];
     snprintf(line2, sizeof(line2), "%s%s%s  %s ft", detail, detail[0] ? "  " : "", a.type, alt);
-    putText(line2, 34, y + 30, 2, C_DIM, W - 44);
+    putText(line2, SIDE + 20, y + 26, 2, C_DIM, W - 2 * SIDE - 20);
     row++;
   }
   if (!row) {
@@ -341,7 +336,7 @@ static void drawList() {
   }
   cv.setTextDatum(BC_DATUM);
   cv.setTextColor(C_DIM);
-  cv.drawString("tap for radar", W / 2, H - 4, 2);
+  cv.drawString("tap for radar", W / 2, H - 14, 2);
 }
 
 // ---------------------------------------------------------------------------
