@@ -88,7 +88,9 @@ Ready-built firmware is in the [`firmware/`](firmware) folder:
 3. Plug the board in, set the baud rate to `460800`, click **Connect**, and pick the
    board's serial port.
 4. Under **Flash Address** enter **`0x0`**, choose the `.bin` file, and click **Program**.
-5. When it finishes, press the board's **RST** button.
+5. When it finishes, **unplug the USB cable and plug it back in**. (Pressing
+   **RST** doesn't always restart the board properly after flashing; the screen
+   can stay blank until it's power-cycled.)
 
 If the port doesn't show up, install the board's USB driver: most CYDs use a
 [CH340](https://www.wch-ic.com/downloads/CH341SER_EXE.html) chip.
