@@ -36,6 +36,8 @@ struct RouteInfo {
   char airline[36];
   char radio[20];              // airline radio callsign, e.g. SPEEDBIRD
   Airport from, to;
+  bool plausible;              // matches where the plane is and where it's heading
+  char via[8];                 // which database it came from
 };
 
 struct AirframeInfo {
@@ -74,5 +76,6 @@ void netFetchNow();
 
 // Route / airframe lookups (api.adsbdb.com). Call repeatedly; they queue a
 // lookup the first time and return the cached result once done.
-bool netGetRoute(const char* callsign, RouteInfo& out);
+// lat/lon/trackDeg: where the plane is now, used to check the route fits.
+bool netGetRoute(const char* callsign, RouteInfo& out, float lat, float lon, float trackDeg);
 bool netGetAirframe(const char* hex, AirframeInfo& out);

@@ -30,5 +30,9 @@ int parseGeoJson(Stream& s, float& lat, float& lon, char* city, size_t cityLen, 
 // Returns 1 with lat/lon/accuracy (metres), 0 if not found, -1 if unparseable.
 int parseWifiLocJson(Stream& s, float& lat, float& lon, int32_t& accuracyM);
 
+// hexdb.io route: {"flight":"QFA1","route":"YSSY-WSSS-EGLL",...}. Returns 1
+// with the route string, 0 if there's none, -1 if unparseable.
+int parseHexdbRoute(Stream& s, char* route, size_t len);
+
 // Copies src into dst, stripping leading/trailing spaces.
 void copyTrim(char* dst, size_t len, const char* src);

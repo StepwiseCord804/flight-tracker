@@ -2,6 +2,8 @@
 #include "settings.h"
 #include "parse.h"
 #include "bodystream.h"
+#include "route.h"
+#include "map.h"
 #include <WiFi.h>
 #include <WiFiClientSecure.h>
 #include <HTTPClient.h>
@@ -18,6 +20,7 @@ static RouteInfo routeCache[CACHE_N];
 static AirframeInfo frameCache[CACHE_N];
 static int routeNext = 0, frameNext = 0;
 static char pendingRoute[9] = "";
+static float pendingLat = NAN, pendingLon = NAN, pendingTrk = NAN;  // where that plane is
 static char pendingFrame[7] = "";
 
 static const char* USER_AGENT = "CYD-FlightTracker/1.0 (ESP32)";
@@ -210,25 +213,77 @@ static void doFetch() {
 // ---------------------------------------------------------------------------
 static const uint32_t LOOKUP_RETRY_MS = 30000;
 
-static void lookupRoute(const char* cs) {
+// Looks the callsign up on adsbdb; if that route doesn't fit where the plane
+// is and where it's heading (stale callsign, or a later leg of a multi-stop
+// flight), also asks hexdb.io and picks whichever leg fits best.
+static void lookupRoute(const char* cs, float lat, float lon, float trk) {
   RouteInfo r;
   memset(&r, 0, sizeof(r));
   strlcpy(r.key, cs, sizeof(r.key));
 
+  RouteLeg legs[5];
+  int n = 0, fromAdsbdb = 0;
+  bool err1 = false, err2 = false;
   char url[96];
-  snprintf(url, sizeof(url), "https://api.adsbdb.com/v0/callsign/%s", cs);
-  Request req;
-  int code = req.get(url);
-  if (code == 200) {
-    int res = parseRouteJson(req.stream(), r);
-    r.found = res > 0;
-    r.error = res < 0;
-  } else if (code != 404) {  // 404 = callsign not in the database
-    r.error = true;
+  {
+    snprintf(url, sizeof(url), "https://api.adsbdb.com/v0/callsign/%s", cs);
+    Request req;
+    int code = req.get(url);
+    r.code = code;
+    if (code == 200) {
+      int res = parseRouteJson(req.stream(), r);  // also fills flight number / airline
+      if (res > 0) legs[n++] = {r.from, r.to};
+      err1 = res < 0;
+    } else {
+      err1 = code != 404;  // 404 = callsign not in the database
+    }
   }
-  r.code = code;
-  Serial.printf("[route] %s -> %d%s (heap %u, max block %u)\n", cs, code,
-                r.found ? "" : r.error ? " error" : " unknown", ESP.getFreeHeap(), ESP.getMaxAllocHeap());
+  fromAdsbdb = n;
+
+  bool known = !isnan(lat) && !isnan(lon);
+  bool fits = false;
+  int pick = n ? (known ? routePickLeg(legs, n, lat, lon, trk, fits) : 0) : -1;
+  if (!known && n) fits = true;  // nothing to check against
+
+  if (!fits) {
+    snprintf(url, sizeof(url), "https://hexdb.io/api/v1/route/icao/%s", cs);
+    Request req;
+    int code = req.get(url);
+    char route[64], codes[4][5];
+    if (code == 200 && parseHexdbRoute(req.stream(), route, sizeof(route)) == 1) {
+      int k = routeSplitIcao(route, codes, 4);
+      for (int i = 0; i + 1 < k && n < 5; i++) {
+        MapAirportInfo a, b;
+        if (!mapLookupIcao(codes[i], a) || !mapLookupIcao(codes[i + 1], b)) continue;
+        RouteLeg& L = legs[n++];
+        memset(&L, 0, sizeof(L));
+        strlcpy(L.from.code, a.code, sizeof(L.from.code));
+        strlcpy(L.from.city, a.city, sizeof(L.from.city));
+        L.from.lat = a.lat; L.from.lon = a.lon;
+        strlcpy(L.to.code, b.code, sizeof(L.to.code));
+        strlcpy(L.to.city, b.city, sizeof(L.to.city));
+        L.to.lat = b.lat; L.to.lon = b.lon;
+      }
+      Serial.printf("[route] %s hexdb: %s\n", cs, route);
+    } else {
+      err2 = code != 404 && code != 200;
+    }
+    if (n > fromAdsbdb) pick = known ? routePickLeg(legs, n, lat, lon, trk, fits) : fromAdsbdb;
+  }
+
+  if (pick >= 0) {
+    r.found = true;
+    r.from = legs[pick].from;
+    r.to = legs[pick].to;
+    r.plausible = fits;
+    strlcpy(r.via, pick < fromAdsbdb ? "adsbdb" : "hexdb", sizeof(r.via));
+  } else {
+    r.found = false;
+    r.error = err1 && (err2 || !fits);
+  }
+  Serial.printf("[route] %s -> %s %s-%s via %s%s (heap %u)\n", cs, r.found ? "found" : "none",
+                r.found ? r.from.code : "", r.found ? r.to.code : "", r.via,
+                r.found && !r.plausible ? ", DOESN'T FIT the plane's path" : "", ESP.getFreeHeap());
   r.done = true;
   r.at = millis();
   Lock l;
@@ -264,7 +319,7 @@ static void lookupAirframe(const char* hex) {
   if (!strcmp(pendingFrame, hex)) pendingFrame[0] = 0;
 }
 
-bool netGetRoute(const char* cs, RouteInfo& out) {
+bool netGetRoute(const char* cs, RouteInfo& out, float lat, float lon, float trackDeg) {
   if (!ENABLE_ROUTE_LOOKUP || !cs || !cs[0]) return false;
   Lock l;
   for (auto& r : routeCache) {
@@ -274,6 +329,9 @@ bool netGetRoute(const char* cs, RouteInfo& out) {
     return true;
   }
   strlcpy(pendingRoute, cs, sizeof(pendingRoute));
+  pendingLat = lat;
+  pendingLon = lon;
+  pendingTrk = trackDeg;
   return false;
 }
 
@@ -312,12 +370,16 @@ static void netTask(void*) {
     }
 
     char cs[9], hex[7];
+    float pLat, pLon, pTrk;
     {
       Lock l;
       strlcpy(cs, pendingRoute, sizeof(cs));
+      pLat = pendingLat;
+      pLon = pendingLon;
+      pTrk = pendingTrk;
       strlcpy(hex, pendingFrame, sizeof(hex));
     }
-    if (cs[0]) lookupRoute(cs);
+    if (cs[0]) lookupRoute(cs, pLat, pLon, pTrk);
     if (hex[0]) lookupAirframe(hex);
 
     vTaskDelay(pdMS_TO_TICKS(100));

@@ -277,3 +277,14 @@ int parseWifiLocJson(Stream& s, float& lat, float& lon, int32_t& accuracyM) {
   accuracyM = doc["accuracy"] | 100000;
   return 1;
 }
+
+int parseHexdbRoute(Stream& s, char* route, size_t len) {
+  JsonDocument filter;
+  filter["route"] = true;
+  JsonDocument doc;
+  if (deserializeJson(doc, s, DeserializationOption::Filter(filter))) return -1;
+  const char* r = doc["route"] | "";
+  if (strlen(r) < 9) return 0;  // at least "AAAA-BBBB"
+  copyTrim(route, len, r);
+  return 1;
+}

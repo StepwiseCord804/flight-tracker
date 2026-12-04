@@ -14,12 +14,15 @@ the data; the generated file is committed.
 
 Format (little endian, all angles in units of 1e-4 degree unless noted):
 
-  header   "MAP1", u32 chunkCount, u32 chunkIndexOff, u32 airportCount,
+  header   "MAP2", u32 chunkCount, u32 chunkIndexOff, u32 airportCount,
            u32 airportOff, u32 runwayCount, u32 runwayOff
   chunk    i16 minLat, i16 minLon, i16 maxLat, i16 maxLon   (units of 0.01 deg)
            u32 dataOff, u16 nPoints, u16 pad                 -> 16 bytes
   data     i32 lat, i32 lon, then (nPoints-1) x zigzag-varint dLat, dLon
-  airport  i32 lat, i32 lon, char code[4], u8 kind (1 large, 2 medium), pad[3] -> 16
+  airport  i32 lat, i32 lon, char code[4], u8 kind, pad[3], char icao[4], char city[20] -> 40
+           code = IATA (or ICAO if none), shown on the map; icao = for route lookups.
+           kind 1 large, 2 medium (drawn on the map), 3 small with scheduled flights
+           (only used to name airports in routes).
   runway   i32 lat1, i32 lon1, i32 lat2, i32 lon2                            -> 16
 """
 import csv
@@ -27,6 +30,7 @@ import io
 import os
 import struct
 import sys
+import unicodedata
 import urllib.request
 import zipfile
 
@@ -158,14 +162,22 @@ def main():
     with open(fetch(AIRPORTS_URL), encoding="utf-8") as f:
         for row in csv.DictReader(f):
             kind = {"large_airport": 1, "medium_airport": 2}.get(row["type"])
+            if not kind and row["type"] == "small_airport" and row["scheduled_service"] == "yes":
+                kind = 3
             if not kind:
                 continue
             code = (row["iata_code"] or row["icao_code"] or row["ident"]).strip()[:4]
+            icao = (row["icao_code"] or row["gps_code"] or row["ident"]).strip()[:4]
             if not code:
                 continue
-            kinds[row["ident"]] = kind
-            airports += struct.pack("<ii4sB3x", q(float(row["latitude_deg"])),
-                                    q(float(row["longitude_deg"])), code.encode("ascii", "replace"), kind)
+            if kind < 3:
+                kinds[row["ident"]] = kind  # runways only for airports drawn on the map
+            city = (row["municipality"] or row["name"]).strip()
+            # The screen fonts are ASCII: "Malaga" rather than "M?laga"
+            city = unicodedata.normalize("NFKD", city).encode("ascii", "ignore")[:20]
+            airports += struct.pack("<ii4sB3x4s20s", q(float(row["latitude_deg"])),
+                                    q(float(row["longitude_deg"])), code.encode("ascii", "replace"),
+                                    kind, icao.encode("ascii", "replace"), city)
             n_air += 1
 
     runways = bytearray()
@@ -193,7 +205,7 @@ def main():
         a, b, c, d, off, n, pad = struct.unpack_from("<hhhhIHH", index, i)
         fixed += struct.pack("<hhhhIHH", a, b, c, d, off + data_off, n, pad)
 
-    out = bytearray(b"MAP1")
+    out = bytearray(b"MAP2")
     out += struct.pack("<IIIIII", len(chunks), index_off, n_air, air_off, n_rwy, rwy_off)
     out += fixed + data + airports + runways
     os.makedirs(os.path.dirname(OUT), exist_ok=True)

@@ -1236,7 +1236,9 @@ static void gatherDetail(DetailInfo& d) {
   int idx = findSelected();
   d.live = idx >= 0;
   if (d.live) selCopy = list.ac[idx];
-  d.haveRoute = selCopy.callsign[0] && netGetRoute(selCopy.callsign, d.route);
+  float lat, lon;
+  currentPos(selCopy, lat, lon);
+  d.haveRoute = selCopy.callsign[0] && netGetRoute(selCopy.callsign, d.route, lat, lon, selCopy.track);
   d.haveFrame = netGetAirframe(selCopy.hex, d.frame);
 }
 
@@ -1309,7 +1311,8 @@ static void drawRouteBlock(const Aircraft& a, const DetailInfo& d) {
     return;
   }
   const RouteInfo& r = d.route;
-  tft.setTextColor(TFT_WHITE, C_BG);
+  // A route that doesn't fit where the plane is / is heading is shown in orange
+  tft.setTextColor(r.plausible ? TFT_WHITE : TFT_ORANGE, C_BG);
   tft.drawString(r.from.code, 40, y0 + 16, 4);
   tft.drawString(r.to.code, SCR_W - 40, y0 + 16, 4);
   putText(r.from.city[0] ? r.from.city : r.from.name, 40, y0 + 36, 1, C_DIM, 76, MC_DATUM);
@@ -1338,10 +1341,9 @@ static void drawRouteBlock(const Aircraft& a, const DetailInfo& d) {
     tft.fillTriangle(px + 6, by, px - 4, by - 5, px - 4, by + 5, TFT_WHITE);
 
     char buf[48], dur[16];
-    // A route far longer than the direct line usually means adsbdb has an
-    // outdated route for a reused callsign.
-    bool doubtful = flown + togo > total * 1.3f + 150;
-    if (doubtful) strcpy(buf, "route may be out of date");
+    // Checked when looked up (route.cpp); re-checked here as the plane moves.
+    bool doubtful = !r.plausible || flown + togo > total * 1.3f + 150;
+    if (doubtful) strcpy(buf, "doesn't match this flight - may be wrong");
     else if (a.onGround && flown < 5) strcpy(buf, "at departure airport");
     else if (togo < 8 && (a.onGround || (a.hasAlt && a.altFt < 3000))) strcpy(buf, "arriving");
     else if (!isnan(a.gs) && a.gs > 60) {

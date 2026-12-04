@@ -229,7 +229,11 @@ often, raise the refresh interval. A local receiver has no limits — try a 2–
 refresh.
 
 Routes, airline names and aircraft models come from
-[adsbdb.com](https://www.adsbdb.com). They are only looked up for the aircraft
+[adsbdb.com](https://www.adsbdb.com). Route databases go by callsign, and
+airlines reuse callsigns and run multi-stop flights, so each route is checked
+against where the plane actually is and where it's heading. If adsbdb's route
+doesn't fit, [hexdb.io](https://hexdb.io) is asked too and the leg that fits best
+is used; if nothing fits, the route is shown in orange as "may be wrong". They are only looked up for the aircraft
 you open in the detail view.
 
 The map uses [Natural Earth](https://www.naturalearthdata.com) coastlines and

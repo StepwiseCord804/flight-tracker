@@ -71,6 +71,14 @@ int main() {
     else CHECK(s.chunks > 0);
     if (dir) dump((std::string(dir) + "/" + p.name + ".txt").c_str(), p.r);
   }
+  MapAirportInfo ai;
+  CHECK(mapLookupIcao("LEMG", ai) && !strcmp(ai.code, "AGP") && !strcmp(ai.city, "Malaga"));
+  CHECK(mapLookupIcao("WSSS", ai) && !strcmp(ai.code, "SIN") && fabsf(ai.lat - 1.35f) < 0.05f);
+  CHECK(mapLookupIcao("EIKY", ai) && !strcmp(ai.code, "KIR"));  // medium
+  CHECK(!mapLookupIcao("ZZZZ", ai));
+  uint32_t t0 = millis();
+  for (int i = 0; i < 100; i++) mapLookupIcao("ZZZZ", ai);  // worst case: full scan
+  printf("icao lookup: full scan %.3f ms\n", (millis() - t0) / 100.0);
   CHECK(!mapBegin(nullptr, 0, 0, 0, 10));
   printf(failures ? "\n%d MAP FAILURE(S)\n" : "\nMAP TESTS PASSED\n", failures);
   return failures ? 1 : 0;

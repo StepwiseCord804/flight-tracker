@@ -26,6 +26,11 @@ void mapAirport(int i, float& x, float& y, char code[5], uint8_t& kind);
 int mapRunways();
 void mapRunway(int i, float& x1, float& y1, float& x2, float& y2);
 
+// Finds an airport by its 4-letter ICAO code anywhere in the world (for
+// naming route endpoints). code = IATA code where it has one.
+struct MapAirportInfo { float lat, lon; char code[5]; char city[21]; };
+bool mapLookupIcao(const char* icao, MapAirportInfo& out);
+
 // Totals, for the log / settings page
 struct MapStats { uint16_t chunks, airports, runways; uint32_t ramBytes; };
 MapStats mapStats();

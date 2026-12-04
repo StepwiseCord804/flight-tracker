@@ -6,9 +6,10 @@ static const int MAX_CHUNKS = 700;    // coastline pieces near home
 static const int MAX_AIRPORTS = 48;
 static const int MAX_RUNWAYS = 96;
 static const int CHUNK_MAX_POINTS = 32;
+static const int AIRPORT_REC = 40;  // bytes per airport record (MAP2)
 
 static const uint8_t* blob = nullptr;
-static uint32_t chunkIndexOff = 0, airportOff = 0, runwayOff = 0;
+static uint32_t chunkIndexOff = 0, airportOff = 0, runwayOff = 0, airportTotal = 0;
 static uint16_t chunkSel[MAX_CHUNKS], airportSel[MAX_AIRPORTS], runwaySel[MAX_RUNWAYS];
 static uint16_t nChunks = 0, nAirports = 0, nRunways = 0;
 static float homeLat, homeLon, kx;  // kx = nm per degree of longitude here
@@ -30,7 +31,7 @@ static inline float toY(float lat) { return (lat - homeLat) * 60.0f; }
 bool mapBegin(const uint8_t* b, size_t len, float lat, float lon, float radiusNm) {
   nChunks = nAirports = nRunways = 0;
   blob = nullptr;
-  if (!b || len < 28 || memcmp(b, "MAP1", 4) != 0) return false;
+  if (!b || len < 28 || memcmp(b, "MAP2", 4) != 0) return false;
   blob = b;
   homeLat = lat;
   homeLon = lon;
@@ -39,7 +40,7 @@ bool mapBegin(const uint8_t* b, size_t len, float lat, float lon, float radiusNm
 
   uint32_t chunkCount = rdU32(b + 4);
   chunkIndexOff = rdU32(b + 8);
-  uint32_t airportCount = rdU32(b + 12);
+  uint32_t airportCount = airportTotal = rdU32(b + 12);
   airportOff = rdU32(b + 16);
   uint32_t runwayCount = rdU32(b + 20);
   runwayOff = rdU32(b + 24);
@@ -66,7 +67,8 @@ bool mapBegin(const uint8_t* b, size_t len, float lat, float lon, float radiusNm
     if (d2 < dist[far]) { sel[far] = idx; dist[far] = d2; }
   };
   for (uint32_t i = 0; i < airportCount; i++) {
-    const uint8_t* e = b + airportOff + i * 16;
+    const uint8_t* e = b + airportOff + i * AIRPORT_REC;
+    if (e[12] > 2) continue;  // small airports: only for naming route endpoints
     float dy = toY(rdI32(e) / 1e4f);
     if (fabsf(dy) > r) continue;  // cheap reject first
     float dx = toX(rdI32(e + 4) / 1e4f), d2 = dx * dx + dy * dy;
@@ -128,7 +130,7 @@ int mapCoastPoints(int i, float* xs, float* ys, int max) {
 int mapAirports() { return nAirports; }
 
 void mapAirport(int i, float& x, float& y, char code[5], uint8_t& kind) {
-  const uint8_t* e = blob + airportOff + airportSel[i] * 16;
+  const uint8_t* e = blob + airportOff + airportSel[i] * AIRPORT_REC;
   y = toY(rdI32(e) / 1e4f);
   x = toX(rdI32(e + 4) / 1e4f);
   memcpy(code, e + 8, 4);
@@ -149,4 +151,20 @@ void mapRunway(int i, float& x1, float& y1, float& x2, float& y2) {
 MapStats mapStats() {
   return {nChunks, nAirports, nRunways,
           (uint32_t)(sizeof(chunkSel) + sizeof(airportSel) + sizeof(runwaySel))};
+}
+
+bool mapLookupIcao(const char* icao, MapAirportInfo& out) {
+  if (!blob || !icao || strlen(icao) != 4) return false;
+  for (uint32_t i = 0; i < airportTotal; i++) {
+    const uint8_t* e = blob + airportOff + i * AIRPORT_REC;
+    if (memcmp(e + 16, icao, 4) != 0) continue;
+    out.lat = rdI32(e) / 1e4f;
+    out.lon = rdI32(e + 4) / 1e4f;
+    memcpy(out.code, e + 8, 4);
+    out.code[4] = 0;
+    memcpy(out.city, e + 20, 20);
+    out.city[20] = 0;
+    return true;
+  }
+  return false;
 }
