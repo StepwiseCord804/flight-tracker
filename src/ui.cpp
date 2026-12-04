@@ -259,9 +259,9 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
 
   // Sweep: a sharp line, optionally with a fading wedge behind it.
   if (RADAR_SWEEP) {
-    const int steps = SWEEP_GLOW_DEG > 0 ? 35 : 0;
-    const float stepDeg = (float)SWEEP_GLOW_DEG / 35;
-    for (int k = steps - 1; k >= 0; k--) {
+    const int steps = 35;
+    const float stepDeg = (float)SWEEP_GLOW_DEG / steps;
+    for (int k = steps - 1; SWEEP_GLOW_DEG > 0 && k >= 0; k--) {
       float a0 = (f.sweepDeg - k * stepDeg) * geo::DEG2RAD;
       float a1 = (f.sweepDeg - (k + 1) * stepDeg) * geo::DEG2RAD;
       float fade = 1.0f - (float)k / steps;
