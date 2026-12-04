@@ -81,6 +81,14 @@ carried around:
 - **Tap the screen** for a list of those planes' routes, each with its colour
   dot: callsign, `LHR > DOH`, cities, type and altitude. Tap again (or wait 30 s)
   for the radar.
+- **Sweep and pings:** a sweep line turns every 6 s; each plane lights up with a
+  ring as it passes. With **sound on**, each coloured plane plays its own note
+  as the sweep passes it. Turn sound on/off with the **PWR button** or by
+  **holding the screen for a second** (a speaker icon at the top shows which).
+- **Battery gauge** at the top: percentage, green/yellow/red, a "+" while
+  charging ("USB" if no battery is fitted).
+- **Screen sleeps after 60 s** without a touch to save battery. The tracker
+  keeps running (and pinging) in the dark; the next touch just wakes the screen.
 - **Nothing to set up.** It looks for **open WiFi networks** by itself, tries
   the strongest first, checks the network really reaches the internet (skipping
   ones with a login page), and moves on if it stops working. Where it is comes

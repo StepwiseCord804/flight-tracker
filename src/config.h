@@ -52,6 +52,7 @@
 #define KEYCHAIN_RADIUS_NM   40     // planes within this distance
 #define KEYCHAIN_BRIGHTNESS  200    // 0-255
 #define KEYCHAIN_LIST_SEC    30     // the route list goes back to the radar after this
+#define KEYCHAIN_SCREEN_OFF_SEC 60  // screen sleeps this long after the last touch
 
 // Follow a plane: hold a finger on it this long
 #define FOLLOW_HOLD_MS       700

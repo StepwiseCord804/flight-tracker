@@ -82,6 +82,18 @@ void amoledPush(const uint16_t* pixels, int x, int y, int w, int h) {
   csHigh();
 }
 
+void amoledSleep(bool sleep) {
+  if (!revision) return;
+  if (sleep) {
+    writeCmd(0x28);  // display off
+    writeCmd(0x10);  // sleep in
+  } else {
+    writeCmd(0x11);  // sleep out
+    delay(120);
+    writeCmd(0x29);  // display on
+  }
+}
+
 void amoledBrightness(uint8_t level) {
   if (revision) writeCmd8(0x51, level);
 }

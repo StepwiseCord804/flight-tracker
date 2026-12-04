@@ -15,5 +15,6 @@ int amoledBegin();
 // sprites store them), to the screen at x,y.
 void amoledPush(const uint16_t* pixels, int x, int y, int w, int h);
 void amoledBrightness(uint8_t level);  // 0-255
+void amoledSleep(bool sleep);          // panel off (low power) / back on
 // Current touch position in screen pixels. Returns false if not touched.
 bool amoledTouch(int& x, int& y);
