@@ -303,11 +303,7 @@ void settingsConnectWifi(bool forcePortal, void (*onPortal)(const char*),
     else Serial.println("[settings] saved from portal");
   }
 
-  if (!ok || WiFi.status() != WL_CONNECTED) {
-    Serial.println("[wifi] not connected, restarting");
-    delay(1000);
-    ESP.restart();
-  }
+  if (!ok || WiFi.status() != WL_CONNECTED) settingsRestart("couldn't connect to WiFi");
 }
 #endif
 
@@ -324,3 +320,50 @@ bool settingsTakePortalRequest() {
   prefs.end();
   return v;
 }
+
+// ---------------------------------------------------------------------------
+// Restart diagnostics
+// ---------------------------------------------------------------------------
+static char startReason[40] = "";
+static bool startUnexpected = false;
+static uint32_t unexpectedCount = 0;
+
+void settingsRestart(const char* why) {
+  prefs.begin("flights", false);
+  prefs.putString("rstwhy", why);
+  prefs.end();
+  Serial.printf("[boot] restarting: %s\n", why);
+  delay(100);
+  ESP.restart();
+  for (;;) {}
+}
+
+void settingsNoteBoot() {
+  esp_reset_reason_t r = esp_reset_reason();
+  prefs.begin("flights", false);
+  String why = prefs.getString("rstwhy", "");
+  if (why.length()) prefs.remove("rstwhy");
+  unexpectedCount = prefs.getUInt("badboots", 0);
+  const char* text;
+  switch (r) {
+    case ESP_RST_POWERON: text = "power on / plugged in"; break;
+    case ESP_RST_SW: text = why.length() ? why.c_str() : "software restart"; break;
+    case ESP_RST_PANIC: text = "crash"; startUnexpected = true; break;
+    case ESP_RST_INT_WDT:
+    case ESP_RST_TASK_WDT:
+    case ESP_RST_WDT: text = "froze (watchdog)"; startUnexpected = true; break;
+    case ESP_RST_BROWNOUT: text = "power dip (brownout)"; startUnexpected = true; break;
+    case ESP_RST_DEEPSLEEP: text = "woke from sleep"; break;
+    case ESP_RST_EXT: text = "reset button"; break;
+    default: text = "unknown"; break;
+  }
+  strlcpy(startReason, text, sizeof(startReason));
+  if (startUnexpected) prefs.putUInt("badboots", ++unexpectedCount);
+  prefs.end();
+  Serial.printf("[boot] started because: %s (unexpected restarts so far: %lu)\n", startReason,
+                (unsigned long)unexpectedCount);
+}
+
+const char* settingsStartReason() { return startReason; }
+bool settingsStartUnexpected() { return startUnexpected; }
+uint32_t settingsUnexpectedRestarts() { return unexpectedCount; }

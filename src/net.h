@@ -14,6 +14,9 @@ struct NetStatus {
   bool fetching = false;
   char error[48] = "";
   char source[16] = "";        // data source that answered last
+  uint16_t fetchErrors = 0;    // failed flight-data fetches since boot
+  uint32_t lastFetchErrorMs = 0;
+  char lastFetchError[48] = "";
   uint16_t wifiDrops = 0;      // WiFi disconnections since boot
   uint32_t lastDropMs = 0;     // when the last one happened
   char lastDropReason[28] = "";

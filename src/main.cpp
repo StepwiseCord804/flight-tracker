@@ -23,6 +23,7 @@ void setup() {
   Serial.println("\n[boot] CYD Flight Tracker");
 
   settingsLoad();
+  settingsNoteBoot();
   logMem("boot");
   uiBegin();
   logMem("display");

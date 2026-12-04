@@ -141,6 +141,14 @@ static void handleRoot(const char* message = nullptr, bool error = false,
                String((millis() - st.lastDropMs) / 60000) + " min ago</small>";
     }
     b += "<tr><td>WiFi drops since start</td><td>" + drops + "</td></tr>";
+    String errs = String(st.fetchErrors);
+    if (st.fetchErrors)
+      errs += "<br><small>last: " + esc(st.lastFetchError) + ", " +
+              String((millis() - st.lastFetchErrorMs) / 60000) + " min ago</small>";
+    b += "<tr><td>Data errors since start</td><td>" + errs + "</td></tr>";
+    b += "<tr><td>This start</td><td>" + esc(settingsStartReason()) + "<br><small>" +
+         String(settingsUnexpectedRestarts()) +
+         " unexpected restarts so far (crash / power dip / froze)</small></td></tr>";
   }
   b += "<tr><td>Address</td><td>" + WiFi.localIP().toString() + "</td></tr>";
   snprintf(buf, sizeof(buf), "%lud %luh %lum", millis() / 86400000UL, (millis() / 3600000UL) % 24,
@@ -388,7 +396,6 @@ void webLoop() {
   server.handleClient();
   if (restartAt && (int32_t)(millis() - restartAt) >= 0) {
     if (forgetWifi) WiFi.disconnect(true, true);  // erase saved credentials
-    delay(100);
-    ESP.restart();
+    settingsRestart(forgetWifi ? "you chose Forget WiFi" : "you saved settings / pressed Restart");
   }
 }

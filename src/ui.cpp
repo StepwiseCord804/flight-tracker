@@ -1187,8 +1187,7 @@ static void handleTouch() {
     }
     if (longShown) {
       settingsRequestPortal();
-      delay(200);
-      ESP.restart();
+      settingsRestart("you held the screen for setup");
     }
   }
 }

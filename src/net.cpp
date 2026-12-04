@@ -183,7 +183,13 @@ static void doFetch() {
     Serial.printf("[net] using backup source %s for %d min\n", sourceLabel(cands[used]), BACKUP_SOURCE_MIN);
   }
   if (ok && used == 0) backupIdx = -1;
-  if (!ok) setError(firstErr);
+  if (!ok) {
+    setError(firstErr);
+    Lock l;
+    status.fetchErrors++;
+    status.lastFetchErrorMs = millis();
+    strlcpy(status.lastFetchError, firstErr, sizeof(status.lastFetchError));
+  }
 
   {
     Lock l;
@@ -399,9 +405,7 @@ static void handleWifiDown(uint32_t& downSince, uint32_t& lastKick) {
 #ifndef BOARD_AMOLED18  // the keychain's open-WiFi finder does its own connecting
   uint32_t down = millis() - downSince;
   if (down > 10 * 60 * 1000UL) {
-    Serial.println("[wifi] down for 10 minutes: restarting");
-    delay(100);
-    ESP.restart();
+    settingsRestart("WiFi was down for 10 minutes");
   }
   if (down > 20000 && millis() - lastKick > 30000) {
     lastKick = millis();

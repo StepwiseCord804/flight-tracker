@@ -74,6 +74,14 @@ const char* settingsSetWebPassword(const char* pw);
 // Password of the setup WiFi network (SETUP_AP_PASSWORD, or a per-board one).
 const char* settingsApPassword();
 
+// Restart diagnostics. settingsRestart() records why before restarting;
+// settingsNoteBoot() (once at start-up) works out why this start happened.
+[[noreturn]] void settingsRestart(const char* why);
+void settingsNoteBoot();
+const char* settingsStartReason();  // e.g. "crash", "power dip", "you saved settings"
+bool settingsStartUnexpected();     // crash / power dip / froze
+uint32_t settingsUnexpectedRestarts();  // since the tracker was set up
+
 // Long-press in the UI sets this flag and reboots into the setup portal.
 void settingsRequestPortal();
 bool settingsTakePortalRequest();
