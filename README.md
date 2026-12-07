@@ -35,6 +35,14 @@ Layout of the main screen:
   **military** aircraft (blue), **rare types** such as the A380 or 747 (purple)
   and **helicopters** (yellow). Military, rare and helicopter traffic also
   get a coloured box on the radar. All of it is set up on the settings page.
+- **UFO detection** – anything the data can't explain or identify gets a little
+  flying saucer on the radar, a green "UFO?" banner saying why, and a white LED
+  flash: drones, balloons and spacecraft (by their ADS-B category), anything
+  faster than 800 kt, climbing or dropping faster than 10,000 ft/min, above
+  60,000 ft or hovering high up (helicopters excepted), and airborne contacts
+  with no callsign, registration or type at all (often radar-only tracks).
+  Most turn out to be receiver glitches or unlisted aircraft, but you'll know
+  about them first. The limits are in `src/config.h` (`UFO_*`).
 - **Automatic brightness** – uses the light sensor on the front of the board.
 - **Follow a plane** – hold your finger on a plane for a moment: the radar centres
   on it and moves with it, with its details in the side panel and a little house

@@ -85,6 +85,14 @@
 #define ALERT_REPEAT_MIN         30     // don't repeat an alert for the same plane
 #define DEFAULT_RARE_TYPES \
   "A388,B748,B744,B742,A124,AN22,A3ST,A337,BLCF,B74S,C5M,IL76,MD11,DC10,A400,B52,CONC,DC3,DC6,SPIT,P51,VC10,L101"
+// UFO alerts: what counts as something the data can't explain
+#define UFO_MAX_KT           800    // faster than this (ground speed)
+#define UFO_MAX_FPM          10000  // climbing or descending faster than this
+#define UFO_MAX_FT           60000  // higher than this
+#define UFO_HOVER_KT         25     // slower than this ...
+#define UFO_HOVER_FT         5000   // ... while this high (helicopters and balloons excepted)
+#define UFO_NO_ID_FT         1000   // no callsign, registration or type, airborne above this
+
 // Types counted as helicopters (besides ADS-B category A7)
 #define HELI_TYPES \
   "EC20,EC30,EC35,EC45,EC55,EC75,AS32,AS50,AS55,AS65,H160,R22,R44,R66,B06,B407,B412,B429,B505,S76,S92,A109,A119,A139,A169,A189,BK17,NH90,H60,UH60,CH47,H47,MD52,MD60,EXPL,AS3B"

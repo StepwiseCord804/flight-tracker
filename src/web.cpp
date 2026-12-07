@@ -239,6 +239,8 @@ static void handleRoot(const char* message = nullptr, bool error = false,
   chk("mil", ALERT_MILITARY, "Military aircraft (blue)");
   chk("rare", ALERT_RARE, "Rare or special types below (purple)");
   chk("heli", ALERT_HELI, "Helicopters (yellow)");
+  chk("ufo", ALERT_UFO, "UFOs (green, white LED): drones, balloons, spacecraft, anything hovering high up, "
+                        "impossibly fast or steep, above 60,000 ft, or with no identity at all");
   chk("apt", ALERT_AIRPORT, "A plane lands at or takes off from a nearby airport (cyan)");
   b += "<label>Nearby airport = within (nm of home)</label><input name='aptnm' type='number' min='1' "
        "max='100' value='" + String(settings.airportAlertNm) + "'>";
@@ -325,6 +327,7 @@ static void handleAlerts() {
   if (server.hasArg("mil")) a |= ALERT_MILITARY;
   if (server.hasArg("rare")) a |= ALERT_RARE;
   if (server.hasArg("heli")) a |= ALERT_HELI;
+  if (server.hasArg("ufo")) a |= ALERT_UFO;
   if (server.hasArg("apt")) a |= ALERT_AIRPORT;
   const char* err = settingsApplyAlerts(a, server.arg("ohnm").c_str(), server.arg("ohft").c_str(),
                                         server.arg("types").c_str(), server.arg("aptnm").c_str());
