@@ -67,7 +67,7 @@ void clearTrails();  // e.g. after home moved (trails are stored relative to it)
 // ---- alerts
 // In order of priority (a higher one replaces a lower one on screen)
 enum AlertKind : uint8_t {
-  AK_NONE, AK_DEPARTED, AK_LANDED, AK_OVERHEAD, AK_HELI, AK_RARE, AK_UFO, AK_MILITARY, AK_EMERGENCY
+  AK_NONE, AK_DEPARTED, AK_LANDED, AK_OVERHEAD, AK_HELI, AK_RARE, AK_MILITARY, AK_EMERGENCY
 };
 struct ActiveAlert {
   char hex[7];
@@ -80,9 +80,6 @@ extern ActiveAlert alert;
 uint16_t alertColor(AlertKind k);
 const char* alertName(AlertKind k);
 AlertKind notableKind(const Aircraft& a);  // regardless of settings (radar marks)
-// Why an aircraft counts as a UFO (something the data can't explain or
-// identify), e.g. "hovering at 9,000 ft". Returns false if it doesn't.
-bool ufoReason(const Aircraft& a, char* buf, size_t len);
 bool alertEnabled(AlertKind k);
 bool closestApproach(const Aircraft& a, float& secs, float& nm);
 // Two lines describing the active alert. Returns false if there is none.

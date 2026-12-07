@@ -145,11 +145,10 @@ static void updateLed() {
   last = millis();
   if (alert.kind != AK_NONE) {
     bool on = (millis() / 300) & 1;
-    bool ufo = alert.kind == AK_UFO;  // white
-    bool r = alert.kind == AK_EMERGENCY || alert.kind == AK_HELI || alert.kind == AK_RARE || ufo;
+    bool r = alert.kind == AK_EMERGENCY || alert.kind == AK_HELI || alert.kind == AK_RARE;
     bool apt = alert.kind == AK_LANDED || alert.kind == AK_DEPARTED;
-    bool g = alert.kind == AK_OVERHEAD || alert.kind == AK_HELI || apt || ufo;
-    bool b = alert.kind == AK_MILITARY || alert.kind == AK_RARE || apt || ufo;
+    bool g = alert.kind == AK_OVERHEAD || alert.kind == AK_HELI || apt;
+    bool b = alert.kind == AK_MILITARY || alert.kind == AK_RARE || apt;
     setLed(on && r, on && g, on && b);
     return;
   }
@@ -543,12 +542,7 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
 
     if (a.emergency && f.blink) s.drawCircle(x, y, 11, TFT_RED);
     if (selValid && strcmp(a.hex, selHex) == 0) s.drawCircle(x, y, 10, TFT_WHITE);
-    if (b.kind == AK_UFO) {  // a little flying saucer around it
-      uint16_t mc = TFT_GREENYELLOW;
-      s.drawEllipse(x, y, 12, 5, mc);
-      s.drawEllipse(x, y, 11, 4, scale565(mc, 0.5f));
-      s.drawCircleHelper(x, y - 4, 6, 0x1 | 0x2, mc);  // dome (top half of a circle)
-    } else if (b.kind >= AK_HELI && b.kind != AK_EMERGENCY) {  // military / rare / helicopter marker
+    if (b.kind >= AK_HELI && b.kind != AK_EMERGENCY) {  // military / rare / helicopter marker
       uint16_t mc = alertColor((AlertKind)b.kind);
       s.drawRect(x - 9, y - 9, 19, 19, mc);
       s.drawRect(x - 8, y - 8, 17, 17, mc);

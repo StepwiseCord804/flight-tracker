@@ -33,8 +33,6 @@ void settingsLoad() {
   settings.ldrBright = prefs.getUShort("ldrb", LDR_DEFAULT_BRIGHT);
   settings.ldrDark = prefs.getUShort("ldrd", LDR_DEFAULT_DARK);
   settings.alerts = prefs.getUChar("alerts", DEFAULT_ALERTS);
-  // Boards set up before UFO alerts existed: switch them on once
-  if (!prefs.isKey("ufoknown")) settings.alerts |= ALERT_UFO;
   settings.overheadNm = prefs.getUChar("ohnm", DEFAULT_OVERHEAD_NM);
   settings.overheadMaxFt = prefs.getUShort("ohft", DEFAULT_OVERHEAD_MAX_FT);
   String rare = prefs.getString("rare", DEFAULT_RARE_TYPES);
@@ -64,7 +62,6 @@ void settingsSave() {
   prefs.putUShort("ldrb", settings.ldrBright);
   prefs.putUShort("ldrd", settings.ldrDark);
   prefs.putUChar("alerts", settings.alerts);
-  prefs.putBool("ufoknown", true);
   prefs.putUChar("ohnm", settings.overheadNm);
   prefs.putUShort("ohft", settings.overheadMaxFt);
   prefs.putString("rare", settings.rareTypes);

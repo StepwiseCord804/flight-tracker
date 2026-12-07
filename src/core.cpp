@@ -129,7 +129,6 @@ uint16_t alertColor(AlertKind k) {
     case AK_OVERHEAD: return rgb565(0, 130, 60);
     case AK_HELI: return rgb565(170, 130, 0);
     case AK_RARE: return rgb565(150, 0, 160);
-    case AK_UFO: return rgb565(60, 150, 0);
     case AK_MILITARY: return rgb565(30, 80, 200);
     case AK_EMERGENCY: return rgb565(200, 0, 0);
     default: return COL_PANEL;
@@ -143,7 +142,6 @@ const char* alertName(AlertKind k) {
     case AK_OVERHEAD: return "OVERHEAD";
     case AK_HELI: return "HELICOPTER";
     case AK_RARE: return "RARE TYPE";
-    case AK_UFO: return "UFO";
     case AK_MILITARY: return "MILITARY";
     case AK_EMERGENCY: return "EMERGENCY";
     default: return "";
@@ -164,35 +162,12 @@ static bool inTypeList(const char* list, const char* code) {
   return false;
 }
 
-static bool isHeli(const Aircraft& a) { return !strcmp(a.category, "A7") || inTypeList(HELI_TYPES, a.type); }
-
-bool ufoReason(const Aircraft& a, char* buf, size_t len) {
-  if (a.onGround) return false;
-  // ADS-B emitter categories that aren't ordinary aircraft
-  if (!strcmp(a.category, "B6")) return snprintf(buf, len, "drone"), true;
-  if (!strcmp(a.category, "B7")) return snprintf(buf, len, "spacecraft"), true;
-  if (!strcmp(a.category, "B2")) return snprintf(buf, len, "balloon"), true;
-  // Doing what aircraft don't (or a receiver glitch, the usual explanation)
-  if (!isnan(a.gs) && a.gs > UFO_MAX_KT) return snprintf(buf, len, "%d kt", (int)a.gs), true;
-  if (abs(a.vrateFpm) > UFO_MAX_FPM)
-    return snprintf(buf, len, "%s %d ft/min", a.vrateFpm > 0 ? "climbing" : "dropping", abs(a.vrateFpm)), true;
-  if (a.hasAlt && a.altFt > UFO_MAX_FT) return snprintf(buf, len, "%ld ft up", (long)a.altFt), true;
-  if (a.hasAlt && a.altFt > UFO_HOVER_FT && !isnan(a.gs) && a.gs < UFO_HOVER_KT && !isHeli(a))
-    return snprintf(buf, len, "hovering"), true;
-  // Unidentified: nothing says what or who it is
-  if (!a.callsign[0] && !a.reg[0] && !a.type[0] && a.hasAlt && a.altFt >= UFO_NO_ID_FT)
-    return snprintf(buf, len, "no identity"), true;
-  return false;
-}
-
 // Notable kind regardless of whether that alert is switched on (for radar marks)
 AlertKind notableKind(const Aircraft& a) {
   if (a.emergency) return AK_EMERGENCY;
   if (a.dbFlags & DBF_MILITARY) return AK_MILITARY;
-  char why[24];
-  if (ufoReason(a, why, sizeof(why))) return AK_UFO;
   if (inTypeList(settings.rareTypes, a.type)) return AK_RARE;
-  if (isHeli(a)) return AK_HELI;
+  if (!strcmp(a.category, "A7") || inTypeList(HELI_TYPES, a.type)) return AK_HELI;
   return AK_NONE;
 }
 
@@ -203,7 +178,6 @@ bool alertEnabled(AlertKind k) {
     case AK_OVERHEAD: return settings.alerts & ALERT_OVERHEAD;
     case AK_HELI: return settings.alerts & ALERT_HELI;
     case AK_RARE: return settings.alerts & ALERT_RARE;
-    case AK_UFO: return settings.alerts & ALERT_UFO;
     case AK_MILITARY: return settings.alerts & ALERT_MILITARY;
     case AK_EMERGENCY: return settings.alerts & ALERT_EMERGENCY;
     default: return false;
@@ -283,9 +257,7 @@ static bool checkAlerts() {
   e.kind = bestKind;
   e.at = millis();
   alertLogNext = (alertLogNext + 1) % (int)(sizeof(alertLog) / sizeof(alertLog[0]));
-  char why[24] = "";
-  if (bestKind == AK_UFO) ufoReason(list.ac[best], why, sizeof(why));
-  Serial.printf("[alert] %s %s %s\n", alertName(bestKind), list.ac[best].label(), why);
+  Serial.printf("[alert] %s %s\n", alertName(bestKind), list.ac[best].label());
   return true;
 }
 
@@ -310,12 +282,6 @@ bool alertText(char* l1, size_t n1, char* l2, size_t n2) {
       snprintf(l1, n1, "%s overhead now", a.label());
     snprintf(l2, n2, "%s  %s ft  passes %.1f nm away", a.type[0] ? a.type : "", alt,
              closestApproach(a, secs, nm) ? nm : a.distNm);
-  } else if (alert.kind == AK_UFO) {
-    char why[24] = "", d[8];
-    ufoReason(a, why, sizeof(why));
-    snprintf(l1, n1, "UFO?  %s", a.label());
-    fmtDist(a.distNm, d, sizeof(d));
-    snprintf(l2, n2, "%s  %s ft  %s nm %s", why, alt, d, geo::compass(a.bearing));
   } else {
     snprintf(l1, n1, "%s  %s", alertName(alert.kind), a.label());
     char d[8];

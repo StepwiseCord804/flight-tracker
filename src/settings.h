@@ -31,10 +31,9 @@ struct Settings {
 
 enum : uint8_t {
   ALERT_OVERHEAD = 1, ALERT_EMERGENCY = 2, ALERT_MILITARY = 4, ALERT_RARE = 8, ALERT_HELI = 16,
-  ALERT_AIRPORT = 32,  // landed / took off
-  ALERT_UFO = 64       // unidentified or strange flying objects
+  ALERT_AIRPORT = 32  // landed / took off
 };
-#define DEFAULT_ALERTS (ALERT_OVERHEAD | ALERT_EMERGENCY | ALERT_MILITARY | ALERT_RARE | ALERT_AIRPORT | ALERT_UFO)
+#define DEFAULT_ALERTS (ALERT_OVERHEAD | ALERT_EMERGENCY | ALERT_MILITARY | ALERT_RARE | ALERT_AIRPORT)
 
 extern Settings settings;
 
