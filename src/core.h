@@ -61,7 +61,7 @@ struct Trail {
   int16_t x[TRAIL_N], y[TRAIL_N];  // east/north of home, 1/100 nm
 };
 extern Trail trails[MAX_AIRCRAFT];
-extern int8_t trailOf[MAX_AIRCRAFT];  // slot for list.ac[i], or -1
+extern int16_t trailOf[MAX_AIRCRAFT];  // slot for list.ac[i], or -1
 void clearTrails();  // e.g. after home moved (trails are stored relative to it)
 
 // ---- alerts

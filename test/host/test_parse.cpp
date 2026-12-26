@@ -191,6 +191,43 @@ int main(int argc, char** argv) {
     CHECK(out3 == body);
   }
 
+  printf("keeping the connection open: each answer must end exactly at its end\n");
+  {
+    const std::string next = "HTTP/1.1 200 OK";  // start of a following answer
+    auto after = [](StringStream& r) { std::string o; for (int i = 0, c; i < 400; i++) if ((c = r.read()) >= 0) o += (char)c; return o; };
+    // Chunked, reader stops early (as the JSON parser does), then finish()
+    StringStream a("5\r\nhello\r\n6;x=1\r\n world\r\n0\r\n\r\n" + next, true);
+    BodyStream ba(a, true, 200);
+    char h[4] = "";
+    CHECK(ba.readBytes(h, 3) == 3 && !strcmp(h, "hel"));
+    CHECK(ba.finish());
+    CHECK(after(a) == next);
+    // Chunked with trailer lines
+    StringStream t("2\r\nok\r\n0\r\nX-A: 1\r\nX-B: 2\r\n\r\n" + next, true);
+    BodyStream bt(t, true, 200);
+    CHECK(bt.finish());
+    CHECK(after(t) == next);
+    // Known length, and an empty body
+    StringStream l("hello" + next, true);
+    BodyStream bl(l, false, 200, nullptr, 5);
+    CHECK(bl.finish());
+    CHECK(bl.read() == -1 && bl.available() == 0);
+    CHECK(after(l) == next);
+    StringStream z(next, true);
+    BodyStream bz(z, false, 200, nullptr, 0);
+    CHECK(bz.finish());
+    CHECK(after(z) == next);
+    // Not reusable: broken off, garbled, unknown length, too much left over
+    StringStream c1("5\r\nhel", false), c2("5\r\nhello\r\n0\r\n", false), c3("zz\r\n\r\n", false),
+        c4("hello", false), c5("hel", false), c6(std::string(5000, 'x'), false);
+    CHECK(!BodyStream(c1, true, 50).finish(8192, 50));
+    CHECK(!BodyStream(c2, true, 50).finish(8192, 50));
+    CHECK(!BodyStream(c3, true, 50).finish(8192, 50));
+    CHECK(!BodyStream(c4, false, 50).finish(8192, 50));
+    CHECK(!BodyStream(c5, false, 50, nullptr, 5).finish(8192, 50));
+    CHECK(!BodyStream(c6, false, 50, nullptr, 5000).finish(1000, 50));
+  }
+
   printf("adsbdb route / aircraft (captured responses)\n");
   {
     RouteInfo r;

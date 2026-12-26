@@ -16,20 +16,30 @@
 // watchdog restarted the board. Ours sleeps 1 ms between tries.
 class BodyStream : public Stream {
  public:
-  BodyStream(Stream& raw, bool chunked, uint32_t timeoutMs = 8000, Client* bulk = nullptr)
-      : raw_(raw), bulk_(bulk), chunked_(chunked), timeoutMs_(timeoutMs) {
+  // length: Content-Length of an answer that isn't chunked, -1 if unknown.
+  BodyStream(Stream& raw, bool chunked, uint32_t timeoutMs = 8000, Client* bulk = nullptr, int32_t length = -1)
+      : raw_(raw), bulk_(bulk), chunked_(chunked), timeoutMs_(timeoutMs), left_(length) {
     setTimeout(timeoutMs);
+    if (!chunked_ && left_ == 0) done_ = ended_ = true;
   }
 
   int available() override {
-    if (!chunked_) return rawAvailable();
+    if (!chunked_) {
+      int a = rawAvailable();
+      return left_ >= 0 && a > left_ ? left_ : a;
+    }
     if (!ensureChunk()) return 0;
     int a = rawAvailable();
     return a < (int)remaining_ ? a : (int)remaining_;
   }
 
   int read() override {
-    if (!chunked_) return rawRead();
+    if (!chunked_) {
+      if (done_) return -1;
+      int c = rawRead();
+      if (c >= 0 && left_ > 0 && --left_ == 0) done_ = ended_ = true;
+      return c;
+    }
     if (!ensureChunk()) return -1;
     int c = rawRead();
     if (c >= 0) remaining_--;
@@ -37,7 +47,7 @@ class BodyStream : public Stream {
   }
 
   int peek() override {
-    if (!chunked_) return rawPeek();
+    if (!chunked_) return done_ ? -1 : rawPeek();
     if (!ensureChunk()) return -1;
     return rawPeek();
   }
@@ -59,6 +69,21 @@ class BodyStream : public Stream {
       delay(1);
     }
     return n;
+  }
+
+  // Reads and drops whatever is left of the body. Returns true if the answer
+  // ended exactly where it should, i.e. the connection is clean and can carry
+  // another request. Gives up on long leftovers or a stalled connection.
+  bool finish(size_t maxBytes = 8192, uint32_t maxMs = 1000) {
+    uint32_t t0 = millis();
+    if (timeoutMs_ > maxMs) timeoutMs_ = maxMs;
+    for (size_t n = 0; n <= maxBytes;) {
+      if (read() >= 0) { n++; continue; }
+      if (done_) return ended_ && bufPos_ == bufLen_;
+      if (millis() - t0 >= maxMs) return false;
+      delay(1);
+    }
+    return false;
   }
 
  private:
@@ -126,7 +151,15 @@ class BodyStream : public Stream {
       if (!readLine(line, sizeof(line))) { done_ = true; return false; }
     } while (line[0] == 0);  // tolerate stray blank lines
     remaining_ = strtoul(line, nullptr, 16);  // ignores ";extensions"
-    if (remaining_ == 0) { done_ = true; return false; }
+    if (remaining_ == 0) {
+      done_ = true;
+      if (!isxdigit((unsigned char)line[0])) return false;  // not a chunk size: garbled
+      do {  // trailer lines (normally none), then the blank line that ends the answer
+        if (!readLine(line, sizeof(line))) return false;
+      } while (line[0]);
+      ended_ = true;
+      return false;
+    }
     return true;
   }
 
@@ -134,9 +167,11 @@ class BodyStream : public Stream {
   Client* bulk_;
   bool chunked_;
   uint32_t timeoutMs_;
+  int32_t left_;  // bytes left of a body with a known length, -1 = unknown
   uint32_t remaining_ = 0;
   bool first_ = true;
-  bool done_ = false;
+  bool done_ = false;   // no more body (or it broke off)
+  bool ended_ = false;  // ... and it ended properly
   uint8_t buf_[512];
   size_t bufPos_ = 0, bufLen_ = 0;
   uint32_t lastPause_ = 0;

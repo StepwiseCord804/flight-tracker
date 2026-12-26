@@ -362,7 +362,8 @@ core 1: UI loop ──► radar in 4 × 240×60 16-bit strips, double-buffered
 - `src/web.cpp` – settings page on the home network
 - `src/map.cpp` – reads the map from flash (`data/mapdata.bin`), keeps only small
   index lists of what's near you in RAM
-- `src/bodystream.h` – decodes chunked HTTP/1.1 responses for the parser
+- `src/bodystream.h` – decodes chunked HTTP/1.1 responses for the parser, and reads each
+  one to its exact end so the connection can stay open for the next request
 - `test/host/` – parser unit tests that run on a PC (`test/host/run.sh`)
 
 HTTPS certificates are not verified (the data is public and read-only), which keeps

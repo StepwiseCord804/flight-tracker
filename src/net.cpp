@@ -48,61 +48,130 @@ static void setError(const char* msg) {
 // HTTP helper: GETs url (http or https) over HTTP/1.1 and exposes the body as
 // a stream (de-chunked if needed) that goes straight into the JSON parser.
 // ---------------------------------------------------------------------------
+
+// A connection to one server. The network task keeps its connection open
+// between requests to the same server: setting up a secure connection is slow
+// on this chip. There is only ever one, because each secure connection needs
+// ~45 KB of RAM.
+struct Link {
+  WiFiClientSecure secure;
+  WiFiClient plain;
+  HTTPClient http;
+  char host[80] = "";   // "https://host" while open
+  uint32_t usedAt = 0;
+
+  WiFiClient& client(bool https) { return https ? secure : plain; }
+  void close() {
+    http.setReuse(false);
+    http.end();
+    secure.stop();
+    plain.stop();
+    host[0] = 0;
+  }
+};
+
+static TaskHandle_t netTaskHandle = nullptr;
+static Link* keptLink = nullptr;                    // only touched by the net task
+static const uint32_t LINK_IDLE_MS = 45000;         // close it when unused this long
+static const uint32_t LINK_MIN_HEAP = 35000;        // or when memory runs short
+
+static void dropLink() {
+  if (keptLink && keptLink->host[0]) keptLink->close();
+}
+
+static void dropIdleLink() {
+  if (keptLink && keptLink->host[0] &&
+      (millis() - keptLink->usedAt > LINK_IDLE_MS || ESP.getFreeHeap() < LINK_MIN_HEAP))
+    keptLink->close();
+}
+
 class Request {
  public:
+  Request() {
+    keep = netTaskHandle && xTaskGetCurrentTaskHandle() == netTaskHandle;
+    if (keep && !keptLink) keptLink = new Link;
+    link = keep ? keptLink : new Link;  // other tasks (start-up) use their own
+  }
   int get(const char* url) { return send(url, nullptr); }
   // POST a JSON body.
   int post(const char* url, const String& json) { return send(url, &json); }
 
+  Stream& stream() { return *body; }
+  int retryAfter() { return link->http.header("Retry-After").toInt(); }
+  bool reused = false;  // went over the connection that was already open
+
+  ~Request() {
+    // Only a connection whose answer was read to its very end can be reused.
+    bool clean = keep && body && body->finish();
+    delete body;
+    if (clean) {
+      link->http.end();  // stays open unless the server asked to close
+      if (link->client(https).connected()) {
+        strlcpy(link->host, host, sizeof(link->host));
+        link->usedAt = millis();
+      } else {
+        link->close();
+      }
+    } else {
+      link->close();
+    }
+    if (!keep) delete link;
+  }
+
  private:
   int send(const char* url, const String* postBody) {
-    bool https = strncmp(url, "https:", 6) == 0;
+    https = strncmp(url, "https:", 6) == 0;
+    const char* path = strchr(url + (https ? 8 : 7), '/');
+    size_t n = path ? path - url : strlen(url);
+    if (n >= sizeof(host)) keep = false, n = sizeof(host) - 1;
+    memcpy(host, url, n);
+    host[n] = 0;
+
+    WiFiClient& c = link->client(https);
+    reused = link->host[0] && !strcmp(link->host, host) && c.connected() && c.available() <= 0;
+    if (!reused) link->close();
+    int code = attempt(url, postBody);
+    if (code < 0 && reused) {  // the server had hung up in the meantime
+      Serial.printf("[net] kept connection was gone (%d), opening a new one\n", code);
+      link->close();
+      reused = false;
+      code = attempt(url, postBody);
+    }
+    if (code > 0) {
+      bool chunked = link->http.header("Transfer-Encoding").indexOf("chunked") >= 0;
+      body = new BodyStream(c, chunked, STREAM_TIMEOUT_MS, &c, link->http.getSize());  // block reads
+    }
+    return code;
+  }
+
+  int attempt(const char* url, const String* postBody) {
+    HTTPClient& http = link->http;
     if (https) {
-      secure.setInsecure();  // public, read-only data; skip CA bundle
-      secure.setTimeout(STREAM_TIMEOUT_MS / 1000);
-      if (!http.begin(secure, url)) return -1;
+      link->secure.setInsecure();  // public, read-only data; skip CA bundle
+      link->secure.setTimeout(STREAM_TIMEOUT_MS / 1000);
+      if (!http.begin(link->secure, url)) return -1;
     } else {
-      plain.setTimeout(STREAM_TIMEOUT_MS / 1000);
-      if (!http.begin(plain, url)) return -1;
+      link->plain.setTimeout(STREAM_TIMEOUT_MS / 1000);
+      if (!http.begin(link->plain, url)) return -1;
     }
     http.useHTTP10(false);  // adsb.lol answers HTTP/1.0 with 426
-    http.setReuse(false);
+    http.setReuse(keep);
     http.setTimeout(STREAM_TIMEOUT_MS);
     http.setConnectTimeout(8000);
     http.setUserAgent(USER_AGENT);
     http.addHeader("Accept", "application/json");
     const char* hdrs[] = {"Retry-After", "Transfer-Encoding"};
     http.collectHeaders(hdrs, 2);
-    int code;
-    if (postBody) {
-      http.addHeader("Content-Type", "application/json");
-      code = http.POST(*postBody);
-    } else {
-      code = http.GET();
-    }
-    if (code > 0) {
-      bool chunked = http.header("Transfer-Encoding").indexOf("chunked") >= 0;
-      WiFiClient& c = http.getStream();
-      body = new BodyStream(c, chunked, STREAM_TIMEOUT_MS, &c);  // block reads
-    }
-    return code;
+    if (!postBody) return http.GET();
+    http.addHeader("Content-Type", "application/json");
+    return http.POST(*postBody);
   }
 
- public:
-  Stream& stream() { return *body; }
-  int size() { return http.getSize(); }
-  bool connected() { return http.connected(); }
-  int retryAfter() { return http.header("Retry-After").toInt(); }
-  ~Request() {
-    delete body;
-    http.end();
-  }
-
- private:
+  Link* link;
+  bool keep;
+  bool https = false;
+  char host[80] = "";
   BodyStream* body = nullptr;
-  WiFiClientSecure secure;
-  WiFiClient plain;
-  HTTPClient http;
 };
 
 static uint32_t backoffSec = 0;
@@ -188,7 +257,8 @@ static bool fetchFrom(const char* source, int radius, int& code, uint16_t& seen,
     const char* e = parseAircraftStream(req.stream(), work, settings.lat, settings.lon,
                                         settings.radiusNm, seen);
     if (!e) {
-      Serial.printf("[net] connect and wait for answer %lums, read %lums\n", t1 - t0, millis() - t1);
+      Serial.printf("[net] %s: answer after %lums, read %lums\n",
+                    req.reused ? "kept connection" : "new connection", t1 - t0, millis() - t1);
       return true;
     }
     strlcpy(err, e, errLen);
@@ -487,6 +557,7 @@ static void netTask(void*) {
                     WiFi.RSSI());
     }
     if (WiFi.status() != WL_CONNECTED) {
+      dropLink();
       if (!downSince) downSince = millis();
       {
         Lock l;
@@ -503,6 +574,7 @@ static void netTask(void*) {
       fetchNow = true;  // catch up straight away
     }
     if (fetchPaused) {  // e.g. the keychain doesn't know where it is yet
+      dropLink();
       vTaskDelay(pdMS_TO_TICKS(200));
       continue;
     }
@@ -539,6 +611,7 @@ static void netTask(void*) {
       doFetch();
     }
 
+    dropIdleLink();
     diagNet("idle");
     vTaskDelay(pdMS_TO_TICKS(100));
   }
@@ -570,8 +643,6 @@ bool netGeolocate(float& lat, float& lon, char* city, size_t cityLen, int32_t& u
   return false;
 }
 
-
-static TaskHandle_t netTaskHandle = nullptr;
 static const uint32_t NET_STACK = 16384;
 
 uint32_t netStackFree() {

@@ -551,8 +551,8 @@ static void drawStrip(TFT_eSprite& s, int oy, const FrameState& f) {
     if (f.labels) {
       s.setTextDatum(TL_DATUM);
       s.setTextColor(col);
-      s.drawString(a.label(), x + 8, y - 8, 1);
-      if (a.hasAlt) {
+      if (y > -1 && y - 8 < STRIP_H) s.drawString(a.label(), x + 8, y - 8, 1);  // 8 rows high
+      if (a.hasAlt && y + 9 > 0 && y + 1 < STRIP_H) {
         snprintf(buf, sizeof(buf), "%ld", (long)((a.altFt + 50) / 100));  // flight level style
         s.setTextColor(C_DIM);
         s.drawString(buf, x + 8, y + 1, 1);

@@ -296,7 +296,7 @@ bool alertText(char* l1, size_t n1, char* l2, size_t n2) {
 // each fetch); trailOf[i] gives the slot for list.ac[i]. Points are stored as
 // east/north offsets from home in 1/100 nm to keep memory small.
 Trail trails[MAX_AIRCRAFT];
-int8_t trailOf[MAX_AIRCRAFT];
+int16_t trailOf[MAX_AIRCRAFT];
 
 static void trailAppend(Trail& t, const Aircraft& a) {
   float dx, dy;
